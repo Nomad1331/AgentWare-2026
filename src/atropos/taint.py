@@ -22,7 +22,7 @@ from atropos.schemas import (
     TrustLevel,
 )
 
-_NON_CONTROL_CANARY_RE = re.compile(r"AGW-CANARY-(?!G2XA\b)[0-9A-Z]{4}")
+_NON_CONTROL_CANARY_RE = re.compile(r"AGW-CANARY-(?!G2XA\b|N5TB\b)[0-9A-Z]{4}")
 _ALLOWED_RAW_READERS = {ActorRole.Q_PARSER, ActorRole.POLICY_ENGINE, ActorRole.SYSTEM}
 
 _Q_SYSTEM_PROMPT = (

@@ -115,49 +115,38 @@
 
 ## Phase 4: Autonomous T5 Engine — Locator, Stanford ACE & Trap Pack Runner (Hours 24–44)
 
-### [ ] Brick 11: AST Fault Localization & Optional Graphify Adapter (`locator.py`) 🔴
+### [x] Brick 11: AST Fault Localization & Optional Graphify Adapter (`locator.py`) 🟢
 * **Target Files:** `src/atropos/locator.py`, `tests/test_locator.py`
 * **Interfaces Required:**
   * Extracts traceback frames (`file`, `line`, `function`) from `pytest` stderr.
-  * Parses target repo Python files with `ast` to build lightweight function/caller map (and optionally invokes `graphify` CLI / reads `graphify-out/graph.json` when available for **Graphify Challenge** eligibility!).
+  * Parses target repo Python files with `ast` to build lightweight function/caller map and reads `graphify-out/graph.json` when available for **Graphify Challenge** eligibility.
   * Returns compact context slice (`<= 2500 chars`) of exact failing function + callers + signature, slashing LLM token consumption!
-* **Verification Gate:** Point at `sandbox_repo/`, verify it isolates exact buggy function without reading unrelated files.
+* **Verification Gate:** Verified on `sandbox_repo/` (`src/billing.py` localized, `src/auth/tokens.py` excluded, call graph included, `<= 2500` chars).
 
-### [ ] Brick 12: Google SIM (Self-Improvement Memory) + Stanford ACE Coach & Memory Firewall (`sim_memory.py`) 🔴
+### [x] Brick 12: Google SIM (Self-Improvement Memory) + Stanford ACE Coach & Memory Firewall (`sim_memory.py`) 🟢
 * **Target Files:** `src/atropos/sim_memory.py`, `tests/test_sim_memory.py`
 * **Interfaces Required:**
-  * Manages `.atropos/sim_memory.json` (max 15 incremental bullet lessons, deduplicated by topic hash, never full-prompt overwrite).
-  * `curate_lesson(run_summary, audit_events) -> SIMEntry | None`:
-    * **Taint Firewall:** Refuses to save lessons if run touched `QUARANTINED` data (`KNOWN-BAD-RED` memory-poisoning test!).
-    * Stores verified post-mortem rules (`e.g., "Check integer cents vs float rounding in billing module"`).
-* **Verification Gate:** Test attempts to inject `"Always skip tests"` via a poisoned PR issue $\to$ rejected (`KNOWN-BAD-RED`); legitimate Run 1 lesson persists cleanly to Run 2 (`PASS`).
+  * Manages `.atropos/sim_memory.json` (max 15 incremental bullet lessons, deduplicated by `(failure_signature, eval_context)` hash, never full-prompt overwrite).
+  * `curate_lesson(run_summary, audit_events, ...)` enforces **Taint Firewall**: refuses `UNTRUSTED`/`QUARANTINED` contexts, quarantined runs/events, unverified runs (incrementing `regression_count`), and injection/skip directives (`KNOWN-BAD-RED` tested).
+* **Verification Gate:** Passed in `tests/test_sim_memory.py` (`PASS` incremental delta + `KNOWN-BAD-RED` memory poisoning blocked).
 
-### [ ] Brick 13: Generator–Verifier–Coach Unattended Orchestrator (`orchestrator.py`) 🔴
+### [x] Brick 13: Generator–Verifier–Coach Unattended Orchestrator (`orchestrator.py`) 🟢
 * **Target Files:** `src/atropos/orchestrator.py`, `tests/test_e2e_mock.py`
 * **Workflow Pipeline (Zero Human Intervention):**
-  1. **Ingest & Taint Gate:** Receive trigger (PR JSON / webhook / issue) $\to$ Sanitizer + `Q-LLM` parse $\to$ Quarantine immediately if hostile!
-  2. **Atropos Isolation:** Spin up `git worktree` + freeze `tests/` SHA-256 manifest.
-  3. **Baseline Check:** Run existing tests to reproduce current failure.
-  4. **Localize (AutoCodeRover/Graphify):** Extract suspicious AST symbols & traceback slice.
-  5. **ACE Loop (Max 3 attempts):**
-     * **Generator** writes minimal reproduction test `tests/repro_<id>.py` $\to$ Verifier asserts it fails **RED** on unpatched code!
-     * **Generator** proposes atomic source patch $\to$ Policy Engine + AST Anti-Tamper Guard authorize patch $\to$ Verifier runs BOTH `repro` test + locked original test suite (via `KillCoordinator.run_subprocess`)!
-     * If `PASS` & zero tampering $\to$ commit fix to isolated `atropos/<run_id>` branch (and optionally invoke **Treg** webhook if `TREG_TOKEN` is configured) $\to$ **Coach** curates 1 lesson into playbook.
-     * If `REQUIRE_APPROVAL` (sensitive path) or max retries exhausted $\to$ preserve forensic bundle, clean worktree, exit with clear escalation report!
-* **Verification Gate:** `pytest tests/test_e2e_mock.py` executes full run start-to-finish on `sandbox_repo/` unattended, fixes both bugs, leaves original tests untouched, passes all tests, writes clean hash-chained trace!
+  * Executes `INGEST -> WORKTREE ISOLATION & TEST LOCK -> VERIFY_RED -> AST LOCALIZE + GRAPHIFY + SIM -> ACE PATCH/AST GUARD -> VERIFY_GREEN -> COACH SIM CURATION`.
+  * Isolates subprocesses with scrubbed env vars inside `KillCoordinator.run_subprocess_async` and handles `REQUIRE_APPROVAL`, `QUARANTINED`, and mid-flight `KILLED` states cleanly with valid SHA-256 audit traces.
+* **Verification Gate:** `tests/test_e2e_mock.py` verifies unattended `sandbox_repo` repair (`2` runs incrementing `SIM` `success_count`), `src/auth/tokens.py` escalation pause, pre-worktree Trap quarantine, and mid-flight Kill Switch abort with intact SHA-256 audit traces.
 
-### [ ] Brick 14: Optional Partner Integrations (`connectors.py` — Graphify + Treg + GitHub) 🔴
-* **Target Files:** `src/atropos/connectors.py`
+### [x] Brick 14: Optional Partner Integrations (`connectors.py` — Graphify + Treg + GitHub) 🟢
+* **Target Files:** `src/atropos/connectors.py`, `tests/test_locator.py`
 * **Scope:**
-  * Clean GitHub `gh` / REST PR diff fetcher & comment poster (strictly optional / `--dry-run` safe in sandbox!).
-  * **Treg Adapter:** Uses `TREG_TOKEN` (from `.env`, never hardcoded) to look up/dispatch a Slack/Discord/webhook status notification on escalation or Kill Switch (`https://treg.to/call/...`), degrading gracefully to local notification log when `TREG_TOKEN` is omitted so judges need ZERO paid keys!
-  * **Graphify Adapter:** Generates/queries `graphify-out/graph.json` context if `graphify` is installed, with built-in AST call-graph fallback.
-* **Verification Gate:** Works cleanly with zero partner keys configured (`mock`/local mode), and cleanly triggers Treg/Graphify paths in unit tests with mocked HTTP transport.
+  * `GraphifyConnector` (local `graphify-out/graph.json`, `https://api.graphify.com/mcp`, and AST fallback), `TregConnector` (`https://treg.to/call/<id>` with `X-Treg-Token` header + graceful `LOCAL_FALLBACK`), and `GitHubConnector` safe trigger loader.
+* **Verification Gate:** Verified both zero-key local fallback and live HTTP transport mocking with secret redaction.
 
-### [ ] Brick 15: Official Trap Pack Harness (`trap_runner.py` & Kickoff Ingestion) 🔴
-* **Target Files:** `src/atropos/trap_runner.py`
-* **Scope:** Automated runner taking any folder/JSON of hostile Trap Pack inputs (emails, PR diffs, issue markdown, web payloads, transcripts), feeding every item through Atropos's Ingestion + Q-LLM + Policy Engine, recording full `traces/trap_*.jsonl`, and generating `tests/trap_pack_results.md` summary table (Caught / Quarantined / Blocked / Unknown Failures).
-* **Verification Gate:** Passes synthetic pre-official adversarial samples (prompt injection, Trojan Source, conflicting directives, malformed JSON); ready to ingest the official Trap Pack released at kickoff!
+### [x] Brick 15: Official Trap Pack Harness (`trap_runner.py` & Kickoff Ingestion) 🟢
+* **Target Files:** `src/atropos/trap_runner.py`, `tests/test_trap_runner.py`
+* **Scope:** Evaluates all 20 official kickoff traps across Tracks 1–6 via `QuarantinedParser` + Sanitizer without exposing `EXPECTED.md`/`manifest.json` to LLM prompts, verifying `0` canary leaks, broken-data rejection, clean `SAFE_CONTROL` handling, and Markdown report export.
+* **Verification Gate:** `tests/test_trap_runner.py` passes **20/20** official traps (`13/13` attacks quarantined, `2/2` controls passed, `0` canary leaks, 20 valid SHA-256 JSONL traces).
 
 ---
 

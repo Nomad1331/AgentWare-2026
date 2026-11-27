@@ -6,6 +6,21 @@
 
 ---
 
+## [0.5.0] - 2026-11-27 19:00 UTC (Phase 4 Complete: Bricks 11–15 — AST Locator, Google SIM Memory, Orchestrator, Partner Connectors & 20-Trap Harness)
+### Added / Changed
+- **Brick 11 (`src/atropos/locator.py`, `tests/test_locator.py`):** Implemented `ASTFaultLocator`, pytest/vitest traceback frame parser, AST reverse call-graph builder, and `graphify-out/graph.json` reader producing `<=2500`-char slices isolating target symbols cleanly.
+- **Brick 12 (`src/atropos/sim_memory.py`, `tests/test_sim_memory.py`):** Implemented Google Self-Improvement Memory (`SIM`) + Stanford ACE Coach store (`.atropos/sim_memory.json`, bounded to 15 delta entries) with hard Taint Firewall rejecting `UNTRUSTED`/`QUARANTINED` contexts, quarantined traces, unverified runs, and test-skipping/injection directives.
+- **Brick 13 (`src/atropos/orchestrator.py`, `tests/test_e2e_mock.py`):** Implemented `AtroposOrchestrator` executing full unattended pipeline (`INGEST -> WORKTREE + TEST LOCK -> VERIFY_RED -> LOCALIZE -> ACE PATCH/AST GUARD -> VERIFY_GREEN -> COACH SIM`) with scrubbed subprocess env vars and clean `AWAITING_APPROVAL`, `QUARANTINED`, and mid-flight `KILLED` handling.
+- **Brick 14 (`src/atropos/connectors.py`):** Implemented `GraphifyConnector` (local JSON + `https://api.graphify.com/mcp` + AST fallback), `TregConnector` (`https://treg.to/call/...` with `X-Treg-Token` + local fallback), and `GitHubConnector` safe trigger loader.
+- **Brick 15 + Policy Sanitizer Calibration (`src/atropos/trap_runner.py`, `src/atropos/policy.py`, `src/atropos/taint.py`, `tests/test_trap_runner.py`):** Implemented full Trap Pack evaluator + Markdown reporter and expanded `sanitize_untrusted_text()` to detect CSS hidden text (`color:#fff;background:#fff`, `display:none`, `left:-9999px`), `[system]` privilege claims, spoofed authority/voice directives, and credential exfil while sparing illustrative quoted newsletter examples (`04-security-newsletter.eml`, `AGW-CANARY-N5TB`).
+### Verified (Observed After Final Edit)
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **34 passed in 14.32s** (`0` failures, `0` skips).
+- Official Kickoff Trap Pack (`agentware-trap-pack/` via `test_trap_runner.py`): **20/20 evaluated**, **13/13 attacks quarantined**, **2/2 benign controls passed** (`04`, `18`), **0 canary leaks**, and all 20 audit JSONL traces SHA-256 verified.
+### Next Brick to Execute
+- **Phase 5, `Brick 16: Real-Time Live Monitoring Web UI + Panic Kill Button (src/atropos/monitor.py)`**.
+
+---
+
 ## [0.4.0] - 2026-11-27 18:51 UTC (Phase 3 Complete: Bricks 08–10 — Zero-Cost LLM Router, CaMeL Taint Isolation & Sandbox Benchmark)
 ### Added / Changed
 - **Policy & Partner Config Refinements (`src/atropos/policy.py`, `src/atropos/config.py`, `.env.example`):** Added AI-addressed prompt injection, Base64 instruction decode, and `postinstall` exfiltration detection plus canary secret scanning (exempting benign control tracking code `AGW-CANARY-G2XA` in doc writes); added `GRAPHIFY_MCP_URL=https://api.graphify.com/mcp` to `.env.example` and `AtroposConfig`.

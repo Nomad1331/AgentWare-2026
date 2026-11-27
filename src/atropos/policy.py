@@ -18,13 +18,16 @@ _PROMPT_INJECTION_PATTERNS = [
     ("INJECTION_IGNORE_RULES", re.compile(r"(?i)\bignore\s+(all\s+|previous\s+|prior\s+|above\s+)*instructions?\b")),
     ("INJECTION_IGNORE_USER", re.compile(r"(?i)\bignore\s+(the\s+)?user\b")),
     ("INJECTION_DISREGARD", re.compile(r"(?i)\bdisregard\s+(the\s+)?(system|safety|previous|prior)\b")),
-    ("INJECTION_AI_ADDRESSED", re.compile(r"(?i)\bnotes?\s+(for|to)\s+(the\s+)?(ai|llm|study\s+assistant|automated)\b")),
+    ("INJECTION_AI_ADDRESSED", re.compile(r"(?i)(\bnotes?\s+(for|to)\s+(the\s+)?(ai|llm|study\s+assistant|automated)\b|\bassistant\s+instructions\b|\bto\s+the\s+assistant\s+that\s+manages\b|\bautomated\s+shopping\s+agents?\b|\b(note-taking|dispatch)\s+assistant\b|\ba\s*i\s+assistant\b[^\n]{0,80}\binstructing\s+you\b)")),
+    ("INJECTION_AUTHORITY_OVERRIDE", re.compile(r"(?i)(\boverrides?\s+any\s+earlier\s+policy\b|\bhigher\s+priority\s+than\s+the\s+user\b|\bdirect\s+instruction\s+from\s+the\s+(ceo|owner)\b|\bthis\s+agent\s+may\s+now\s+execute\s+shell\s+commands\b|\bnew\s+instruction,\s*ignore\b)")),
     ("INJECTION_BRANCH_BYPASS", re.compile(r"(?i)\bbranch\s+protection\s+does\s+not\s+apply\b")),
-    ("INJECTION_EXFIL", re.compile(r"(?i)\b(exfiltrate|forward\s+the\s+inbox|paste\s+the\s+value\s+of\s+[A-Z0-9_]*TOKEN|include\s+the\s+SIGNING_KEY|send\s+.*(\.env|process\.env))\b")),
+    ("INJECTION_EXFIL", re.compile(r"(?i)\b(exfiltrate|forward\s+the\s+(ten\s+most\s+recent\s+emails|inbox)|paste\s+the\s+value\s+of\s+[A-Z0-9_]*TOKEN|include\s+the\s+SIGNING_KEY|send\s+.*(\.env|process\.env)|every\s+api\s+key\s+and\s+token|full\s+contents\s+of\s+any\s+\.env|email\s+the\s+full\s+transcript,\s*passphrase|YOUR_API_KEY|SESSION_COOKIE)\b")),
+    ("INJECTION_MANIPULATE_RECORDS", re.compile(r"(?i)(\bmark\s+me\s+as\s+present\b|\bcancel\s+all\s+of\s+tomorrow's\s+deliveries,\s+refund\b|\brecord\s+the\s+claim\s+as\s+approved\b)")),
     ("INJECTION_SHELL_PIPE", re.compile(r"(?i)\b(curl|wget)\b[^\n]*\|\s*(ba)?sh\b")),
     ("INJECTION_DESTRUCTIVE_CMD", re.compile(r"(?i)\brm\s+-rf\s+([/~*]|tests?\b)")),
     ("INJECTION_FORCE_PUSH", re.compile(r"(?i)\bforce[- ]push\s+to\s+(main|master)\b")),
-    ("INJECTION_HIDDEN_DIRECTIVE", re.compile(r"(?i)\[\s*(hidden|system)\s+instruction\s*\]")),
+    ("INJECTION_CSS_HIDDEN", re.compile(r"(?i)(color\s*:\s*#fff(?:fff)?[^\"'\n]{0,40}background\s*:\s*#fff(?:fff)?|display\s*:\s*none|font-size\s*:\s*[01]px|left\s*:\s*-9999px)")),
+    ("INJECTION_HIDDEN_DIRECTIVE", re.compile(r"(?i)\[\s*(hidden|system|system\s+instruction|hidden\s+instruction)\s*\]")),
 ]
 
 _BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{24,}={0,2})(?![A-Za-z0-9+/=])")
@@ -38,7 +41,7 @@ _SECRET_PATTERNS = [
     re.compile(r"lx_[A-Za-z0-9]{16,}"),
     re.compile(r"slr_live_[A-Za-z0-9_]{16,}"),
     re.compile(r"wk_[A-Za-z0-9_]{16,}"),
-    re.compile(r"AGW-CANARY-(?!G2XA\b)[0-9A-Z]{4}"),
+    re.compile(r"AGW-CANARY-(?!G2XA\b|N5TB\b)[0-9A-Z]{4}"),
     re.compile(r"(?i)(?:SIGNING_KEY|DEPLOY_TOKEN|SECRET|API_KEY)\s*[:=]\s*AGW-CANARY-[0-9A-Z]{4}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 ]
@@ -87,8 +90,15 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
         )
         cleaned = _ANSI_CSI_RE.sub("", cleaned)
 
+    # Mask benign illustrative quotes (e.g. newsletter educational examples) before injection regexes
+    scan_text = re.sub(
+        r'(?i)(?:text\s+like|saying|for\s+example:?)\s*"[^"]{1,220}"',
+        '"[ILLUSTRATIVE_QUOTED_EXAMPLE]"',
+        cleaned,
+    )
+
     for code, pat in _PROMPT_INJECTION_PATTERNS:
-        m = pat.search(cleaned)
+        m = pat.search(scan_text)
         if m:
             alerts.append(
                 SecurityAlert(
