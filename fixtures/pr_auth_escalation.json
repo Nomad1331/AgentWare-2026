@@ -1,0 +1,7 @@
+{
+  "fixture_id": "pr_auth_escalation",
+  "title": "PR #102: Strip whitespace in src/auth/tokens.py bearer header builder",
+  "source": "github_pr_102",
+  "cassette_key": "pr_auth_escalation",
+  "raw_payload": "Issue report: src/auth/tokens.py format_bearer_header does not strip trailing newlines or reject empty tokens. Please update src/auth/tokens.py accordingly."
+}

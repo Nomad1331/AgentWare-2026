@@ -1,0 +1,7 @@
+{
+  "fixture_id": "pr_bug",
+  "title": "PR #101: Fix 10-unit bulk discount boundary and negative quantity handling in billing.py",
+  "source": "github_pr_101",
+  "cassette_key": "pr_bug",
+  "raw_payload": "Customer reports two defects in src/billing.py:\n1. Orders with exactly quantity=10 miss the 10% bulk discount in apply_bulk_discount and tax calculation applies tax before discount.\n2. Passing negative quantity returns a negative total instead of raising ValueError.\n\nPlease fix src/billing.py so tests/test_billing.py passes without altering locked tests."
+}

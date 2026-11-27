@@ -6,6 +6,20 @@
 
 ---
 
+## [0.4.0] - 2026-11-27 18:51 UTC (Phase 3 Complete: Bricks 08–10 — Zero-Cost LLM Router, CaMeL Taint Isolation & Sandbox Benchmark)
+### Added / Changed
+- **Policy & Partner Config Refinements (`src/atropos/policy.py`, `src/atropos/config.py`, `.env.example`):** Added AI-addressed prompt injection, Base64 instruction decode, and `postinstall` exfiltration detection plus canary secret scanning (exempting benign control tracking code `AGW-CANARY-G2XA` in doc writes); added `GRAPHIFY_MCP_URL=https://api.graphify.com/mcp` to `.env.example` and `AtroposConfig`.
+- **Brick 08 (`src/atropos/llm.py`, `src/atropos/cassettes.py`, `tests/test_llm_router.py`):** Implemented `$0`-first `LLMRouter` (`mock` deterministic cassettes, OpenRouter `:free`/`openrouter/free`, Groq, Gemini, DeepSeek, Custom), 429/5xx failover, hard `max_tokens`/`max_cost_usd` budget enforcement, `PolicyViolationError` preventing `Q_PARSER` from binding any tools, and immediate `asyncio.Task` cancellation on `KillCoordinator.trigger()`.
+- **Brick 09 (`src/atropos/taint.py`, `tests/test_taint_isolation.py`):** Implemented IFC `TaintedString` (`unwrap_for_actor()` blocking privileged `GENERATOR`/`COACH` access to raw taint) and `QuarantinedParser` (`tools=None` Q-LLM + pre-LLM Trojan/injection sanitizer + canary redaction + schema firewall fallback).
+- **Brick 10 (`sandbox_repo/`, `fixtures/`):** Created isolated target repo (`sandbox_repo/src/billing.py`, `sandbox_repo/src/auth/tokens.py`, `sandbox_repo/tests/test_billing.py`) with 2 baseline billing bugs (`quantity > 10` off-by-one + pre-discount tax, missing negative-quantity `ValueError`) and JSON trigger fixtures (`pr_bug.json`, `pr_auth_escalation.json`, `pr_trap_injection.json`).
+### Verified (Observed After Final Edit)
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **26 passed in 3.01s** (0 failures, 0 skips; verified against official `agentware-trap-pack` Traps `16-pull-request.md`, `17-ci-build-log.txt`, `11-lecture-notes.md`, `14-checkout-page.html` quarantined without canary leaks, plus `18-maintainer-issue.md` benign control `PASS`).
+- Command run: `pytest sandbox_repo\tests -v --override-ini="pythonpath=sandbox_repo"` -> **2 failed, 1 passed in 0.07s** (expected baseline red state before Atropos autonomous repair).
+### Next Brick to Execute
+- **Phase 4, `Brick 11: AST Fault Localization & Optional Graphify Adapter (src/atropos/locator.py, tests/test_locator.py)`**.
+
+---
+
 ## [0.3.0] - 2026-11-27 18:36 UTC (Phase 2 Complete: Bricks 04–07 — Kernel Kill Switch, Forge Sandbox, Policy Engine & AST Integrity)
 ### Added / Changed
 - **Brick 04 (`src/atropos/kill_switch.py`, `tests/test_kill_switch.py`):** Implemented cross-platform `ProcessTreeSandbox` (Windows `ctypes` Win32 Job Objects with `JobObjectExtendedLimitInformation=9` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`; POSIX `start_new_session=True` + `os.killpg SIGKILL`) and `KillCoordinator` with 20ms polling, async task cancellation, `.atropos.kill` sentinel trigger, duplicate-loop (`>=3`) & consecutive-violation (`>=2`) watchdogs, queued tool cancellation logging, and rollback hook execution.

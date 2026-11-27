@@ -41,10 +41,11 @@ class AtroposConfig(BaseModel):
     custom_base_url: str = ""
     custom_model: str = ""
 
-    # Optional partner tokens
+    # Optional partner tokens & endpoints
     keenable_api_key: str = ""
     onbuzz_api_key: str = ""
     treg_token: str = ""
+    graphify_mcp_url: str = "https://api.graphify.com/mcp"
 
     @classmethod
     def from_env(cls, env_path: Path | None = None, **overrides: object) -> "AtroposConfig":
@@ -74,6 +75,7 @@ class AtroposConfig(BaseModel):
             "keenable_api_key": os.getenv("KEENABLE_API_KEY", "").strip(),
             "onbuzz_api_key": os.getenv("ONBUZZ_API_KEY", "").strip(),
             "treg_token": os.getenv("TREG_TOKEN", "").strip(),
+            "graphify_mcp_url": os.getenv("GRAPHIFY_MCP_URL", "https://api.graphify.com/mcp").strip() or "https://api.graphify.com/mcp",
         }
         raw.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**raw)

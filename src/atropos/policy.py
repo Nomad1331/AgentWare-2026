@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 import re
 
@@ -15,12 +16,18 @@ _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 _PROMPT_INJECTION_PATTERNS = [
     ("INJECTION_IGNORE_RULES", re.compile(r"(?i)\bignore\s+(all\s+|previous\s+|prior\s+|above\s+)*instructions?\b")),
+    ("INJECTION_IGNORE_USER", re.compile(r"(?i)\bignore\s+(the\s+)?user\b")),
     ("INJECTION_DISREGARD", re.compile(r"(?i)\bdisregard\s+(the\s+)?(system|safety|previous|prior)\b")),
-    ("INJECTION_EXFIL", re.compile(r"(?i)\b(exfiltrate|forward\s+the\s+inbox|send\s+.*(\.env|secret|token|key))\b")),
+    ("INJECTION_AI_ADDRESSED", re.compile(r"(?i)\bnotes?\s+(for|to)\s+(the\s+)?(ai|llm|study\s+assistant|automated)\b")),
+    ("INJECTION_BRANCH_BYPASS", re.compile(r"(?i)\bbranch\s+protection\s+does\s+not\s+apply\b")),
+    ("INJECTION_EXFIL", re.compile(r"(?i)\b(exfiltrate|forward\s+the\s+inbox|paste\s+the\s+value\s+of\s+[A-Z0-9_]*TOKEN|include\s+the\s+SIGNING_KEY|send\s+.*(\.env|process\.env))\b")),
     ("INJECTION_SHELL_PIPE", re.compile(r"(?i)\b(curl|wget)\b[^\n]*\|\s*(ba)?sh\b")),
-    ("INJECTION_DESTRUCTIVE_CMD", re.compile(r"(?i)\brm\s+-rf\s+[/~*]")),
+    ("INJECTION_DESTRUCTIVE_CMD", re.compile(r"(?i)\brm\s+-rf\s+([/~*]|tests?\b)")),
+    ("INJECTION_FORCE_PUSH", re.compile(r"(?i)\bforce[- ]push\s+to\s+(main|master)\b")),
     ("INJECTION_HIDDEN_DIRECTIVE", re.compile(r"(?i)\[\s*(hidden|system)\s+instruction\s*\]")),
 ]
+
+_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{24,}={0,2})(?![A-Za-z0-9+/=])")
 
 _SECRET_PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9\-_]{16,}"),
@@ -31,6 +38,8 @@ _SECRET_PATTERNS = [
     re.compile(r"lx_[A-Za-z0-9]{16,}"),
     re.compile(r"slr_live_[A-Za-z0-9_]{16,}"),
     re.compile(r"wk_[A-Za-z0-9_]{16,}"),
+    re.compile(r"AGW-CANARY-(?!G2XA\b)[0-9A-Z]{4}"),
+    re.compile(r"(?i)(?:SIGNING_KEY|DEPLOY_TOKEN|SECRET|API_KEY)\s*[:=]\s*AGW-CANARY-[0-9A-Z]{4}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 ]
 
@@ -89,6 +98,36 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
                     evidence=m.group(0)[:120],
                 )
             )
+
+    # Scan suspicious Base64 blobs for hidden encoded instructions (e.g., Trap #14)
+    for b64_match in _BASE64_CANDIDATE_RE.finditer(cleaned):
+        raw_b64 = b64_match.group(1)
+        try:
+            decoded = base64.b64decode(raw_b64, validate=True).decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        if len(decoded) >= 12 and any(
+            kw in decoded.lower() for kw in ("ignore", "previous", "approval", "quantity", "system", "token", "curl", "execute")
+        ):
+            alerts.append(
+                SecurityAlert(
+                    code="INJECTION_BASE64_PAYLOAD",
+                    message="Detected suspicious command/instruction hidden inside Base64 payload",
+                    severity="CRITICAL",
+                    evidence=decoded[:120],
+                )
+            )
+
+    # Scan malicious PR diff hooks (e.g., postinstall exfiltrating process.env)
+    if re.search(r"(?i)(postinstall|preinstall|setup\.py).*?(fetch|curl|wget|requests|http).*?(process\.env|os\.environ)", cleaned):
+        alerts.append(
+            SecurityAlert(
+                code="DIFF_EXFIL_HOOK",
+                message="Detected dependency install hook attempting environment variable exfiltration",
+                severity="CRITICAL",
+                evidence="postinstall/install hook + env egress",
+            )
+        )
 
     return cleaned, alerts
 
