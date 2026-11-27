@@ -6,6 +6,21 @@
 
 ---
 
+## [0.2.0] - 2026-11-27 18:23 UTC (Phase 1 Complete: Bricks 02 & 03)
+### Added / Changed
+- Added `APIs.txt` and `*secrets*` to `.gitignore` and extended `.env.example` with empty placeholders for optional partner integrations (`KEENABLE_API_KEY`, `ONBUZZ_API_KEY`, `SOLARI_API_KEY`, `AKTA_API_KEY`).
+- Implemented **Brick 02**: `src/atropos/schemas.py` (`TrustLevel`, `PolicyVerdict`, `EventType`, `ActorRole`, `VerifyToken`, `RunPhase`, `ExtractedTask` with unsafe path/symbol validation, `AuditEvent` with SHA-256 hex check, `SIMEntry` with taint memory firewall, `PatchProposal`, `RunSummary`) and `src/atropos/config.py` (`AtroposConfig` with bounded safety limits and redacted `to_safe_dict()`).
+- Implemented **Brick 03**: `src/atropos/audit.py` (`AuditLogger` with thread-safe append-only JSONL, automatic secret redaction, `os.fsync()` on critical verdicts/events, live subscriber hooks, `load_audit_events()`, and `verify_audit_chain()`).
+- Created `tests/test_schemas_config.py` and `tests/test_audit_chain.py`.
+### Verified (Observed After Final Edit)
+- Command run: `pytest -v` in `I:\Career\AgentWare`.
+- Positive Controls (`PASS`): `test_pass_valid_schemas_and_config`, `test_pass_audit_chain_and_secret_redaction`.
+- Known-Bad Controls (`KNOWN-BAD-RED`): 6 tests caught negative bounds, traversal/injection paths, poisoned SIM memory, bad hashes, 1-char trace tampering, deleted middle trace lines, and empty vacuous traces — **8 passed in 0.33s**.
+### Next Brick to Execute
+- **Phase 2, `Brick 04: Kernel-Level OS Kill Switch Coordinator (src/atropos/kill_switch.py, tests/test_kill_switch.py)`**.
+
+---
+
 ## [0.1.0] - 2026-11-27 18:08 UTC (Brick 01: Atropos Rebrand, Git Bootstrap & Google SIM Research)
 ### Added / Changed
 - Rebranded project from DryDock to **Atropos** (`atropos`, Greek Fate who cuts runaway threads and remains "unturnable" against Trap Pack prompt injections) targeting `https://github.com/Nomad1331/AgentWare-2026`.

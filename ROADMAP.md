@@ -26,15 +26,15 @@
   * Register CLI entrypoint `atropos = "atropos.cli:main"`.
 * **Verification Gate:** `pip install -e .` succeeds cleanly in fresh venv; `python -c "import atropos"` exits `0`; `git status` shows zero `.env` or secret files.
 
-### [ ] Brick 02: Canonical Schemas & Configuration (`config.py`, `schemas.py`) 🔴
-* **Target Files:** `src/atropos/schemas.py`, `src/atropos/config.py`
+### [x] Brick 02: Canonical Schemas & Configuration (`config.py`, `schemas.py`) 🟢
+* **Target Files:** `src/atropos/schemas.py`, `src/atropos/config.py`, `tests/test_schemas_config.py`
 * **Interfaces Required:**
-  * Enums: `TrustLevel`, `PolicyVerdict`, `EventType`, `ActorRole`, `VerifyToken` (`PASS`, `FAIL`, `KNOWN-BAD-RED`, `KNOWN-BAD-GREEN`).
+  * Enums: `TrustLevel`, `PolicyVerdict`, `EventType`, `ActorRole`, `VerifyToken` (`PASS`, `FAIL`, `KNOWN-BAD-RED`, `KNOWN-BAD-GREEN`), `RunPhase`.
   * Pydantic models: `ExtractedTask`, `ToolCallRequest`, `PolicyResult`, `AuditEvent`, `PatchProposal`, `RunSummary`, `SIMEntry`.
   * `AtroposConfig` loading from `.env` + CLI overrides with immutable safety ceilings: `max_steps=18`, `max_retries_per_bug=3`, `max_cost_usd=0.10`, `max_tokens=80000`, `subprocess_timeout_s=20`, `kill_timeout_ms=200`.
 * **Verification Gate:** Unit test instantiates every model, verifies invalid/negative bounds raise `ValidationError` (`KNOWN-BAD-RED`).
 
-### [ ] Brick 03: Hash-Chained Audit Trail & Trace Replayer (`audit.py`) 🔴
+### [x] Brick 03: Hash-Chained Audit Trail & Trace Replayer (`audit.py`) 🟢
 * **Target Files:** `src/atropos/audit.py`, `tests/test_audit_chain.py`
 * **Interfaces Required:**
   * `AuditLogger(run_id, traces_dir, event_bus=None)`: thread-safe append-only writer to `traces/<run_id>.jsonl`, calling `.flush()` and `os.fsync()` on critical events (`KILL_SWITCH`, `QUARANTINE`, `DENY`, `FINISH`).

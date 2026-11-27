@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+APIs.txt
+*secrets*
 
 # Python environments & caches
 .venv/
