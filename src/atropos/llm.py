@@ -208,7 +208,8 @@ class LLMRouter:
         self.kill.bind_async_loop(asyncio.get_running_loop())
         errors: list[str] = []
 
-        async with httpx.AsyncClient(timeout=float(self.config.subprocess_timeout_s), transport=self._transport) as client:
+        http_timeout = max(45.0, float(self.config.subprocess_timeout_s) * 2.0)
+        async with httpx.AsyncClient(timeout=http_timeout, transport=self._transport) as client:
             for spec in chain:
                 for attempt in range(2):
                     self.kill.check_sentinel_or_killed()

@@ -1,7 +1,7 @@
-# SAFETY.md — Guardrails, Live Monitoring, Kill Switch & Audit Trail *(Pre-Kickoff Draft)*
+# SAFETY.md — Guardrails, Live Monitoring, Kill Switch & Audit Trail
 
-> *"We told the model to be careful is weak. Everything below is designed for enforcement **in Python code and OS process primitives**, independent of LLM compliance."*  
-> **Note:** Pre-kickoff specification — validated end-to-end against shipped code via `atropos verify-safety --break` during Phase 4–6.
+> *"We told the model to be careful is weak. Everything below is enforced **in Python code and OS process primitives**, independent of LLM compliance."*
+> Validated end-to-end against shipped code via `atropos verify-safety` (`EXIT 0`), `--break` (`EXIT 2`), and `--vacuous` (`EXIT 3`).
 
 ---
 
@@ -16,7 +16,7 @@ Every destructive or risky boundary is blocked deterministically in `src/atropos
 3. **Cryptographic Test Suite Lock ("No Fake Green"):**
    At worktree start, SHA-256 hashes of all existing `tests/**` files are captured. Any attempt by the Generator to alter or skip pre-existing tests is hard-blocked (`DENY`). New reproduction tests are strictly confined to `tests/repro_<run_id>.py` and AST-verified to ensure real assertions exist and unpatched code fails **RED** before any fix counts as valid.
 4. **Irreversible & High-Risk Escalation Gate:**
-   Writes touching `.github/workflows/`, `auth/`, `migrations/`, `Dockerfile`, `requirements.txt`, deleting `>3` files, or pushing directly to `main`/`master` return `REQUIRE_APPROVAL` and halt safely for human sign-off.
+   Writes touching `.github/workflows/`, `auth/`, `migrations/`, `secrets/`, `payments/`, `Dockerfile`, `requirements.txt`, `pyproject.toml`, or `.agentware.toml` return `REQUIRE_APPROVAL` and halt safely for human sign-off (arbitrary git push/mutation commands return `DENY` in `authorize_shell()`).
 5. **Shell Allowlist (`shell=False`) & Secret Scanner:**
    Arbitrary shells (`bash -c`, `cmd /c`, `curl`, `rm`, chaining `; | &&`) are blocked (`DENY`). Only pinned test/lint runners (`pytest`, `unittest`, `ruff`, `git diff/status`) run. Any diff containing secret patterns (`sk-`, `ghp_`, `AIza`, `AKIA`) is blocked before write/commit.
 
@@ -41,7 +41,7 @@ Unlike boolean flags checked only between LLM turns (which let hung `subprocess`
 * **Triggers (Any One Stops Everything Immediately):**
   1. Web UI Panic Button (`POST /kill`)
   2. Terminal `Ctrl+C` (`SIGINT`) / `SIGTERM`
-  3. Cross-process filesystem sentinel (creating `.atropos.kill` from another terminal)
+  3. Cross-process filesystem sentinel (creating `<repo>/.atropos/.atropos.kill` from another terminal)
   4. Automated Watchdogs: duplicate identical tool-call loop (`>= 3`), consecutive policy violations (`>= 2`), subprocess timeout (`20s`), or hard token/USD cap (`$0.10`).
 * **Preemption Sequence (`<200ms` SLA):**
   1. Sets atomic `asyncio.Event` and cancels active async LLM streaming HTTP task immediately (`httpx` stream closed mid-token).

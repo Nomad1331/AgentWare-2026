@@ -15,9 +15,11 @@ __pycache__/
 dist/
 build/
 
-# Atropos runtime ephemeral worktrees & kill sentinel
-.atropos/worktrees/
+# Atropos runtime ephemeral worktrees, state, & kill sentinel
+.atropos/
 .atropos.kill
+traces/*
+!traces/trap_*.jsonl
 
 # OS / Editor artifacts
 .DS_Store

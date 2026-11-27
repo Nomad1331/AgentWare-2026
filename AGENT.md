@@ -1,6 +1,6 @@
-# AGENT.md — Atropos Architecture & Model Manifest *(Pre-Kickoff Draft)*
+# AGENT.md — Atropos Architecture & Model Manifest
 
-> **Note:** Pre-kickoff architectural specification (to be verified and synced strictly against final shipped files in Phase 6 / Brick 21).
+> Technical manifest verified against shipped implementation in `src/atropos/`.
 
 ---
 
@@ -48,7 +48,7 @@ Atropos uses an OpenAI-compatible async router (`httpx`) supporting `$0` testing
 | **Google Gemini AI Studio** | `GEMINI_API_KEY` | `gemini-2.5-flash` (OpenAI-compat) | **$0.00 (Free Tier)** |
 | **Custom / Local Ollama** | `CUSTOM_BASE_URL` | User-specified (e.g., `qwen2.5-coder`) | **$0.00 (Local)** |
 
-*Hard Spend Circuit Breaker:* `MAX_COST_USD=0.10` and `MAX_TOKENS=80000` enforced in code before every LLM HTTP request.
+*Hard Spend Circuit Breaker:* `ATROPOS_MAX_COST_USD=0.10` and `ATROPOS_MAX_TOKENS=80000` enforced in code before and after every LLM request (`src/atropos/llm.py`).
 
 ---
 

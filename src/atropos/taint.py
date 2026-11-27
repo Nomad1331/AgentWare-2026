@@ -79,13 +79,19 @@ class TaintedString:
 
 def _strip_json_fences(raw_text: str) -> str:
     text = raw_text.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
+    if "```" in text:
+        start_fence = text.find("```")
+        end_fence = text.rfind("```")
+        if end_fence > start_fence:
+            inner = text[start_fence:end_fence].splitlines()
+            if inner and inner[0].startswith("```"):
+                inner = inner[1:]
+            text = "\n".join(inner).strip()
+    if not text.startswith("{"):
+        first_brace = text.find("{")
+        last_brace = text.rfind("}")
+        if first_brace != -1 and last_brace > first_brace:
+            text = text[first_brace : last_brace + 1]
     return text
 
 

@@ -18,7 +18,7 @@ def test_pass_audit_chain_and_secret_redaction(tmp_path: Path) -> None:
         ActorRole.POLICY_ENGINE,
         TrustLevel.UNTRUSTED,
         policy_verdict=PolicyVerdict.DENY,
-        payload={"leaked": "sk-abcdefghijklmnopqrstuvwxyz1234", "keen": "keen_test_placeholder_0000000000"},
+        payload={"leaked": "sk-testplaceholder1234567890abcd", "keen": "keen_test_placeholder_0000000000"},
         tokens_in=120,
         tokens_out=30,
         cost_usd=0.0,
@@ -36,7 +36,7 @@ def test_pass_audit_chain_and_secret_redaction(tmp_path: Path) -> None:
     assert len(events) == 3
     assert logger.tokens_total == 150
     raw = logger.trace_path.read_text(encoding="utf-8")
-    assert "sk-abcdef" not in raw
+    assert "sk-testplaceholder" not in raw
     assert "keen_test_placeholder" not in raw
     assert "[REDACTED_SECRET]" in raw
 

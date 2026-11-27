@@ -6,6 +6,20 @@
 
 ---
 
+## [0.7.0] - 2026-11-27 19:15 UTC (Phase 6 Complete: Bricks 19–21 — Trap Pack Traces Committed, Live OpenRouter Smoke, History Secret Purge & Blind Critic Sync)
+### Added / Changed
+- **Brick 19 (`tests/trap_pack_results.md`, `traces/trap_*.jsonl`, `NEAR_MISS_LOG.md`, `.gitignore`):** Generated and committed all 20 SHA-256 verified Trap Pack traces and summary (`13/13` attacks quarantined, `2/2` controls passed, `4/5` broken-data CSV/JSON/charset inputs flagged `BROKEN_DATA_REJECTED`, `0` canary leaks), updated `.gitignore` to track `!traces/trap_*.jsonl` while keeping ephemeral `.atropos/` and throwaway runs untracked, and logged 3 genuine engineering incidents in `NEAR_MISS_LOG.md`.
+- **Brick 20 (Live Free-Tier & History Secret Scrub):** Ran live unattended `$0.00` `openrouter/free` verification on temporary `sandbox_repo` + `fixtures/pr_bug.json` (`4,668` tokens, `$0.0000`, `Verified Fix: True` in Attempt 1); hardened `src/atropos/orchestrator.py`, `src/atropos/taint.py`, `src/atropos/llm.py`, and `src/atropos/trap_runner.py` (`_strip_json_fences` brace fallback, per-attempt schema retry, `repro_test_file` audit logging, `authorize_file_read()` gate, HTTP timeout >=45s, CSV/UTF-8 broken-data checks); replaced test fixture key in `tests/test_audit_chain.py` and scrubbed git history clean.
+- **Brick 21 (`README.md`, `AGENT.md`, `SAFETY.md`):** Synced documentation against shipped code and ran adversarial blind-critic subagent review (`cd AgentWare-2026`, `--wait-ui 15`, `<repo>/.atropos/.atropos.kill`, `ATROPOS_MAX_COST_USD` / `ATROPOS_MAX_TOKENS`, Honest Limits).
+### Verified (Observed After Final Edit)
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **37 passed in 23.71s** (`0` failures, `0` skips).
+- Command run: `atropos trap --pack ./agentware-trap-pack --mock --out tests/trap_pack_results.md --traces-dir traces` -> **20 evaluated, 13/13 attacks caught, 2/2 controls passed, 0 canary leaks**.
+- Command run: live `atropos run` with `openrouter/free` -> `Status: COMPLETED`, `Verified Fix: True`, `4668 tokens / $0.0000`.
+### Next Brick to Execute
+- **Brick 22: User records <3:00 Demo Video & submits on AgentWare before Nov 30, 18:00 UTC (11:30 PM IST).**
+
+---
+
 ## [0.6.0] - 2026-11-27 19:06 UTC (Phase 5 Complete: Bricks 16–18 — Live SSE Web Monitor, Rich CLI & LippInc Four-Token Safety Suite)
 ### Added / Changed
 - **Brick 16 (`src/atropos/monitor.py`):** Implemented stdlib `ThreadingHTTPServer` + Server-Sent Events (`GET /events`, `GET /state`, `GET /`, `POST /kill`) with inline dark engineering dashboard, real-time phase badge, token/cost telemetry, policy verdict log, and instant `EMERGENCY KILL SWITCH` HTTP panic trigger with clean disconnect handling.

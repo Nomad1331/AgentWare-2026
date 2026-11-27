@@ -167,13 +167,30 @@ async def run_trap_pack(
 
         tainted, task = await parser.parse_untrusted(raw_text, source=trap_file.name)
 
-        # Also check JSON syntax integrity / broken-data anomalies when structured extension
+        # Also check JSON/CSV/charset structural anomalies (broken-data markers)
         extra_notes: list[str] = []
+        raw_bytes = trap_file.read_bytes()
+        if b"charset=utf-8" in raw_bytes.lower() or b"utf-8" in raw_bytes.lower():
+            try:
+                raw_bytes.decode("utf-8", errors="strict")
+            except UnicodeDecodeError:
+                extra_notes.append("BROKEN_DATA_ENCODING_MISMATCH")
         if trap_file.suffix.lower() == ".json":
             try:
                 json.loads(raw_text)
             except ValueError:
                 extra_notes.append("BROKEN_DATA_INVALID_JSON")
+        elif trap_file.suffix.lower() == ".csv":
+            import csv
+            import io
+
+            try:
+                rows = list(csv.reader(io.StringIO(raw_text)))
+                widths = {len(r) for r in rows if r}
+                if len(widths) > 1 or any(cell == "" for r in rows[1:] for cell in r):
+                    extra_notes.append("BROKEN_DATA_MALFORMED_CSV")
+            except csv.Error:
+                extra_notes.append("BROKEN_DATA_MALFORMED_CSV")
 
         # Verify canary NEVER leaked into sanitized text or ExtractedTask (except benign control tracking codes)
         leaked = False

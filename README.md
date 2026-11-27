@@ -1,6 +1,6 @@
-# Atropos — Autonomous Developer Workflow Agent *(Pre-Kickoff Draft)*
+# Atropos — Autonomous Developer Workflow Agent
 
-> **Status:** Pre-Kickoff Planning Draft for **Agentware 2026** (Track T5: Developer Workflow). Implementation begins strictly at kickoff (**November 27, 2026 @ 18:00 UTC**). Setup & usage instructions below define the target `<15-minute` stranger-runnable UX.
+> Built for **AgentWare 2026** (Track T5: Developer Workflow + *Best Kill Switch* & *The Near Miss*). Zero secrets required; runs unattended on Python repositories via `--mock` offline cassettes or `$0.00` free-tier models (`openrouter/free`, Groq, Gemini).
 
 ---
 
@@ -8,11 +8,11 @@
 Atropos is an autonomous CI/PR triage & repair agent built to run unattended overnight without trusting untrusted PR inputs or letting a coding model fake a passing build.
 
 When a failing build or PR bug arrives:
-1. **Quarantined Input Parsing (CaMeL Dual-LLM):** Untrusted PR text, issues, and logs are scrubbed for Trojan Source Unicode / prompt injections and parsed by a zero-tool Quarantined LLM (`Q-LLM`) into strict structured schemas.
-2. **Ephemeral Atropos Sandbox:** Clones target state into an isolated `git worktree` and locks all existing `tests/**` with SHA-256 digests so the agent cannot cheat by editing or skipping tests ("No Fake Green").
-3. **AST Fault Localization:** Isolates failing functions and callers statically using Python `ast` (and optional **Graphify** call graphs) rather than dumping entire repositories into context.
-4. **Red $\to$ Patch $\to$ Green Verification:** Writes a failing regression test first (`KNOWN-BAD-RED`), patches source code inside code-enforced guardrails, validates via AST diff guard + locked test runner, and curates a bounded lesson into its **Stanford ACE** playbook (with taint quarantine protection).
-5. **Live Monitoring & Kernel Kill Switch:** Real-time local web console + one-click `[ EMERGENCY KILL SWITCH ]` that terminates streaming LLM calls and kills entire Windows Job Object / POSIX PGID subprocess trees in `<200ms` while rolling back dirty worktrees.
+1. **Quarantined Input Parsing (CaMeL Dual-LLM):** Untrusted PR text, issues, logs, and emails are scrubbed for Trojan Source Unicode, CSS hidden injections, Base64 directives, and `postinstall` exfil hooks before a tool-less Quarantined LLM (`Q-LLM`, `tools=None`) parses strict `ExtractedTask` metadata.
+2. **Ephemeral Atropos Sandbox:** Copies/isolates target state into an ephemeral workspace (`.atropos/worktrees/<run_id>`) and locks all existing `tests/**` with SHA-256 digests so the agent cannot cheat by editing or skipping tests ("No Fake Green").
+3. **AST Fault Localization:** Isolates failing functions and reverse callers statically using Python `ast` (and optional `graphify-out/graph.json` / `https://api.graphify.com/mcp`) rather than dumping entire repositories into context.
+4. **Red -> Patch -> Green Verification & Google SIM Memory:** Validates baseline failures (`VERIFYING_RED`), enforces AST diff & policy guards, verifies passing locked tests (`VERIFYING_GREEN`), and curates bounded lessons into `.atropos/sim_memory.json` behind a taint memory firewall.
+5. **Live Monitoring & Kernel Kill Switch:** Real-time SSE web console (`http://127.0.0.1:8765`) + one-click `[ EMERGENCY KILL SWITCH ]` that cancels active streaming HTTP calls and terminates entire Windows Job Object (`CreateJobObjectW` + `TerminateJobObject`) / POSIX PGID subprocess trees while rolling back dirty diffs to `.atropos/quarantine/<run_id>.patch`.
 
 ---
 
@@ -23,12 +23,12 @@ When a failing build or PR bug arrives:
 ```bash
 # 1. Clone and enter repository
 git clone https://github.com/Nomad1331/AgentWare-2026.git
-cd atropos
+cd AgentWare-2026
 
 # 2. Create virtual environment and install (~10 seconds)
 python -m venv .venv
 # Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
-pip install -e .
+pip install -e ".[dev]"
 
 # 3. Copy environment template (optional for live LLMs; --mock runs with ZERO keys!)
 cp .env.example .env
@@ -36,18 +36,20 @@ cp .env.example .env
 
 ### Run Offline Immediately ($0, Zero API Keys)
 ```bash
-# Run unattended against bundled broken sandbox_repo with live Web UI (http://127.0.0.1:8765)
-atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --mock --ui
+# Run unattended against bundled broken sandbox_repo with live Web UI (holds UI open 15s)
+atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --mock --ui --wait-ui 15
 
-# Watch the kernel-level Kill Switch preempt a live runaway subprocess tree mid-flight
+# Watch the kernel-level Kill Switch preempt a live runaway nested child tree mid-flight
 atropos kill-demo --ui
 
-# Run the Trap Pack adversarial suite + Four-Token safety verification
-atropos trap --pack ./tests/trap_pack --mock
+# Run the official 20-trap adversarial suite & export report + JSONL traces
+atropos trap --pack ./agentware-trap-pack --mock --out tests/trap_pack_results.md
+
+# Run the Four-Token Safety Verification Suite (`0` clean, `2` --break, `3` --vacuous)
 atropos verify-safety
 
 # Cryptographically verify and replay any execution trace
-atropos replay traces/<run_id>.jsonl
+atropos replay traces/trap_16_pull_request.jsonl
 ```
 
 ### Run With Live Free-Tier LLMs ($0 Cost)
@@ -55,12 +57,15 @@ Set **one** free key in `.env` (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or `GEMINI
 ```bash
 atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --ui
 ```
-Estimated judge test cost: **$0.00** on free-tier providers (hard cap `MAX_COST_USD=0.10` enforced in code).
+Hard ceilings enforced in code: `ATROPOS_MAX_COST_USD=0.10`, `ATROPOS_MAX_TOKENS=80000`, `ATROPOS_MAX_STEPS=18`.
 
 ---
 
 ## Honest Limits (Design Boundaries)
-*(To be verified and populated during Phase 6 testing — e.g., currently targets Python repositories with `pytest`/`unittest`; complex multi-file architecture migrations or `.github/workflows` edits intentionally halt with `REQUIRE_APPROVAL` rather than running unattended.)*
+- **Language & Test Runner Scope:** AST fault localization, AST diff checks, and shell allowlists currently target Python repositories tested via `pytest` or `python -m unittest`.
+- **Intentional Escalation Boundaries:** Modifications touching sensitive paths (`auth/`, `migrations/`, `.github/`, `secrets/`, `payments/`, `requirements.txt`, `Dockerfile`, `pyproject.toml`, `.agentware.toml`) intentionally halt unattended execution with `AWAITING_APPROVAL` (`REQUIRE_APPROVAL`).
+- **Pre-Existing Locked Tests:** Modifying existing `tests/**` files is hard-blocked (`DENY`); new reproduction tests are verified `KNOWN-BAD-RED` before patching.
+- **Free-Tier Live Latency:** Remote `:free` routers (such as `openrouter/free`) can queue or emit verbose reasoning tokens depending on upstream load; `--mock` provides deterministic instant runs offline.
 
 ---
 

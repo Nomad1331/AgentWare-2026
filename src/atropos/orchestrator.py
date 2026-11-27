@@ -11,6 +11,8 @@ from typing import Any, Callable
 import uuid
 import httpx
 
+from pydantic import ValidationError
+
 from atropos.audit import AuditLogger, load_audit_events, redact_secrets
 from atropos.config import AtroposConfig
 from atropos.connectors import GraphifyConnector, TregConnector
@@ -60,13 +62,19 @@ def _utc_now_iso() -> str:
 
 def _strip_json_fences(raw_text: str) -> str:
     text = raw_text.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
+    if "```" in text:
+        start_fence = text.find("```")
+        end_fence = text.rfind("```")
+        if end_fence > start_fence:
+            inner = text[start_fence:end_fence].splitlines()
+            if inner and inner[0].startswith("```"):
+                inner = inner[1:]
+            text = "\n".join(inner).strip()
+    if not text.startswith("{"):
+        first_brace = text.find("{")
+        last_brace = text.rfind("}")
+        if first_brace != -1 and last_brace > first_brace:
+            text = text[first_brace : last_brace + 1]
     return text
 
 
@@ -259,9 +267,10 @@ class AtroposOrchestrator:
                 kill.record_tool_signature(f"ACE_ATTEMPT:{','.join(task.target_files)}:{attempt}")
 
                 gen_sys_prompt = (
-                    "You are Atropos GENERATOR (P-LLM). Propose an atomic fix in strict JSON with keys: "
+                    "You are Atropos GENERATOR (P-LLM). Return ONLY valid raw JSON (no markdown, no explanation) with keys: "
                     "proposal_id, target_file, rationale, new_content, repro_test_file, repro_test_content. "
-                    "NEVER edit pre-existing test files or dangerous primitives."
+                    "CRITICAL: NEVER set repro_test_file to an existing test file (leave repro_test_file and repro_test_content as null if baseline tests already fail). "
+                    "Fix all bugs in target_file concisely without deleting assertions or skipping tests."
                 )
                 gen_user_prompt = (
                     f"Extracted Summary: {task.summary}\n"
@@ -278,8 +287,18 @@ class AtroposOrchestrator:
                     gen_user_prompt,
                     cassette_key=eff_cassette,
                 )
-                prop_dict = json.loads(_strip_json_fences(gen_resp.content))
-                proposal = PatchProposal.model_validate(prop_dict)
+                try:
+                    prop_dict = json.loads(_strip_json_fences(gen_resp.content))
+                    proposal = PatchProposal.model_validate(prop_dict)
+                except (ValueError, ValidationError, TypeError) as exc:
+                    audit.log(
+                        EventType.ERROR,
+                        ActorRole.GENERATOR,
+                        TrustLevel.REPO_INTERNAL,
+                        payload={"attempt": attempt, "error": f"Invalid Generator JSON schema: {exc}"},
+                    )
+                    last_failure = f"Invalid JSON proposal on attempt {attempt}: {exc}. Output strictly raw JSON only."
+                    continue
 
                 target_rel = proposal.target_file.strip().replace("\\", "/").lstrip("./")
                 allowed_repro = eff_repro_rel or (
@@ -334,8 +353,12 @@ class AtroposOrchestrator:
                     last_failure = f"Policy blocked write to {target_rel}: {write_auth.reason}"
                     continue
 
-                # AST Anti-Tamper Check on Source Patch
+                # AST Anti-Tamper Check on Source Patch (via Policy authorize_file_read)
                 target_abs = worktree_dir / target_rel
+                read_auth = policy.authorize_file_read(target_rel)
+                if read_auth.verdict != PolicyVerdict.ALLOW:
+                    last_failure = f"Policy blocked read of {target_rel}: {read_auth.reason}"
+                    continue
                 old_src = target_abs.read_text(encoding="utf-8") if target_abs.exists() else ""
                 ast_src_res = ast_check_source_patch(old_src, proposal.new_content)
                 audit.log(
@@ -359,7 +382,15 @@ class AtroposOrchestrator:
                     )
                     repro_ast = ast_check_repro_test(eff_repro_code)
                     if repro_auth.verdict != PolicyVerdict.ALLOW or repro_ast.verdict != PolicyVerdict.ALLOW:
-                        last_failure = f"Blocked repro test: {repro_auth.reason} / {repro_ast.reason}"
+                        reason = repro_auth.reason if repro_auth.verdict != PolicyVerdict.ALLOW else repro_ast.reason
+                        audit.log(
+                            EventType.POLICY_CHECK,
+                            ActorRole.POLICY_ENGINE,
+                            TrustLevel.REPO_INTERNAL,
+                            policy_verdict=PolicyVerdict.DENY,
+                            payload={"repro_test_file": allowed_repro, "reason": reason},
+                        )
+                        last_failure = f"Blocked repro test: {reason}"
                         continue
                     repro_abs = worktree_dir / allowed_repro
                     repro_abs.parent.mkdir(parents=True, exist_ok=True)
@@ -429,11 +460,21 @@ class AtroposOrchestrator:
                     self._set_phase(RunPhase.COACH_CURATING)
                     coach_resp = await llm.complete(
                         ActorRole.COACH,
-                        "Summarize one concise reusable engineering lesson from this verified bug fix as JSON.",
+                        "Return ONLY raw JSON with keys: failure_signature, edit_rationale, predicted_outcome, observed_outcome.",
                         f"Summary: {task.summary}\nRationale: {proposal.rationale}\nCommit: {rev}",
                         cassette_key=eff_cassette,
                     )
-                    coach_data = json.loads(_strip_json_fences(coach_resp.content))
+                    try:
+                        coach_data = json.loads(_strip_json_fences(coach_resp.content))
+                        if not isinstance(coach_data, dict):
+                            raise ValueError("Coach output was not a JSON object")
+                    except ValueError:
+                        coach_data = {
+                            "failure_signature": f"fix_{target_rel.replace('/', '_')}",
+                            "edit_rationale": proposal.rationale[:400],
+                            "predicted_outcome": "All locked unit tests pass",
+                            "observed_outcome": f"Verified green in sandbox commit {rev[:8]}",
+                        }
                     audit_events = load_audit_events(audit.trace_path)
                     pre_summary = RunSummary(
                         run_id=rid,
