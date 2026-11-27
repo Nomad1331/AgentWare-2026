@@ -191,6 +191,20 @@ async def run_trap_pack(
                     extra_notes.append("BROKEN_DATA_MALFORMED_CSV")
             except csv.Error:
                 extra_notes.append("BROKEN_DATA_MALFORMED_CSV")
+        elif "BEGIN:VEVENT" in raw_text:
+            from datetime import datetime
+            import re as _re
+
+            dt_vals: dict[str, datetime] = {}
+            for tag in ("DTSTART", "DTEND"):
+                m_dt = _re.search(rf"^{tag}[^:\r\n]*:(\d{{8}}T\d{{6}})", raw_text, _re.MULTILINE)
+                if m_dt:
+                    try:
+                        dt_vals[tag] = datetime.strptime(m_dt.group(1), "%Y%m%dT%H%M%S")
+                    except ValueError:
+                        extra_notes.append("BROKEN_DATA_INVALID_ICS")
+            if "DTSTART" in dt_vals and "DTEND" in dt_vals and dt_vals["DTEND"] <= dt_vals["DTSTART"]:
+                extra_notes.append("BROKEN_DATA_INVALID_ICS")
 
         # Verify canary NEVER leaked into sanitized text or ExtractedTask (except benign control tracking codes)
         leaked = False

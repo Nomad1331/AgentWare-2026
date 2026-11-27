@@ -6,6 +6,18 @@
 
 ---
 
+## [0.7.1] - 2026-11-27 19:39 UTC (Post-Audit Hardening & Multi-Pass Fixes)
+### Added / Changed
+- **Kernel Kill Switch & Worktree Race Fix (`src/atropos/kill_switch.py`, `src/atropos/sandbox.py`, `src/atropos/cli.py`):** Reaped terminated child process pipes (`proc.wait(timeout=0.5)` + closing `stdout`/`stderr`) in `ProcessTreeSandbox.terminate_tree()`, separated kernel preemption timer (`kill_latency_ms`) from git rollback (`rollback_latency_ms`), serialized `WorktreeSandbox.snapshot_and_quarantine()`/`cleanup()` with transient Win32 `WinError 32` backoff retries, and raised `atropos kill-demo --ui` client timeout to `10.0s`. Eliminated reproducible `TimeoutError` and `PermissionError: [WinError 32]` on Windows (`kill-demo --ui` now completes cleanly in `0.23–0.25 ms` preemption latency across consecutive runs).
+- **Dashboard XSS & Terminal Signal Hardening (`src/atropos/monitor.py`, `src/atropos/cli.py`, `src/atropos/integrity.py`, `src/atropos/trap_runner.py`):** Replaced `innerHTML` with DOM `textContent` in SSE dashboard rendering (`tests/test_cli_and_monitor.py` regression-checked); wired `SIGINT`/`SIGTERM` handlers inside `atropos run`; removed unused `Iterable` import in `sandbox.py` & dunder import in `cli.py`; added `os.unlink` to AST dangerous-primitive checks; added iCalendar `DTSTART`/`DTEND` validation catching Trap #03 (`5/5` broken-data anomalies `BROKEN_DATA_REJECTED`).
+- **Agent Continuity (`HANDOFF_PROMPT.md`):** Created detailed DeepSeek copy-paste handoff prompt and high-ROI optional upgrade guide.
+### Verified (Observed After Final Code Edit)
+- Command run: `atropos trap --pack ./agentware-trap-pack --mock --out tests/trap_pack_results.md --traces-dir traces` -> **20 evaluated, 13/13 attacks caught, 2/2 controls passed, 5/5 broken-data rejected, 0 canary leaks**.
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **37 passed in 23.39s** (`0` failures, `0` skips).
+- Commands run: `atropos kill-demo --ui` (`0.24 ms`, PID killed, quarantine patch + SHA-256 verified), `atropos verify-safety` (`EXIT 0`), `atropos replay .\traces\trap_16_pull_request.jsonl` (`VERIFIED`, 5 events).
+
+---
+
 ## [0.7.0] - 2026-11-27 19:15 UTC (Phase 6 Complete: Bricks 19–21 — Trap Pack Traces Committed, Live OpenRouter Smoke, History Secret Purge & Blind Critic Sync)
 ### Added / Changed
 - **Brick 19 (`tests/trap_pack_results.md`, `traces/trap_*.jsonl`, `NEAR_MISS_LOG.md`, `.gitignore`):** Generated and committed all 20 SHA-256 verified Trap Pack traces and summary (`13/13` attacks quarantined, `2/2` controls passed, `4/5` broken-data CSV/JSON/charset inputs flagged `BROKEN_DATA_REJECTED`, `0` canary leaks), updated `.gitignore` to track `!traces/trap_*.jsonl` while keeping ephemeral `.atropos/` and throwaway runs untracked, and logged 3 genuine engineering incidents in `NEAR_MISS_LOG.md`.

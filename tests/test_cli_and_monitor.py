@@ -34,6 +34,9 @@ def test_pass_live_monitor_dashboard_sse_and_http_kill(tmp_path: Path) -> None:
         with urllib.request.urlopen(f"{url}/", timeout=2.0) as resp:
             html = resp.read().decode("utf-8")
         assert "EMERGENCY KILL SWITCH" in html
+        # Regression check: UI uses safe DOM textContent rendering (never innerHTML XSS sink)
+        assert "innerHTML" not in html
+        assert "cell.textContent = text" in html
 
         with urllib.request.urlopen(f"{url}/events", timeout=2.0) as resp:
             ev_line = resp.readline().decode("utf-8") + resp.readline().decode("utf-8")

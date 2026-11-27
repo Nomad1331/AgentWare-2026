@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from typing import Iterable
+import threading
+import time
 
 
 class SandboxError(RuntimeError):
@@ -43,6 +44,7 @@ class WorktreeSandbox:
         self.branch_name = f"atropos/{run_id}"
         self._used_native_worktree = False
         self._active = False
+        self._lock = threading.Lock()
 
     def create(self) -> Path:
         """Create isolated forge copy (native `git worktree` for standalone repos, isolated git copy for subfolders)."""
@@ -90,13 +92,14 @@ class WorktreeSandbox:
 
     def snapshot_and_quarantine(self, reason: str) -> str | None:
         """Save dirty diff to `.atropos/quarantine/<run_id>.patch`, then destroy dirty worktree."""
-        patch_file = self.quarantine_dir / f"{self.run_id}.patch"
-        diff = self.get_diff()
-        saved_path: str | None = None
-        if diff.strip():
-            header = f"# ATROPOS FORENSIC QUARANTINE PATCH\n# Reason: {reason}\n\n"
-            patch_file.write_text(header + diff, encoding="utf-8")
-            saved_path = str(patch_file)
+        with self._lock:
+            patch_file = self.quarantine_dir / f"{self.run_id}.patch"
+            diff = self.get_diff()
+            saved_path: str | None = None
+            if diff.strip():
+                header = f"# ATROPOS FORENSIC QUARANTINE PATCH\n# Reason: {reason}\n\n"
+                patch_file.write_text(header + diff, encoding="utf-8")
+                saved_path = str(patch_file)
         self.cleanup()
         return saved_path
 
@@ -118,20 +121,34 @@ class WorktreeSandbox:
 
     def cleanup(self) -> None:
         """Remove ephemeral worktree cleanly while leaving target_repo untouched."""
-        if not self.worktree_dir.exists():
+        with self._lock:
+            if not self.worktree_dir.exists():
+                self._active = False
+                return
+
+            if self._used_native_worktree and (self.target_repo / ".git").exists():
+                _run_git(["worktree", "remove", str(self.worktree_dir), "--force"], cwd=self.target_repo)
+                _run_git(["worktree", "prune"], cwd=self.target_repo)
+
+            if self.worktree_dir.exists():
+                # On Windows, git packs or just-killed OS process CWD handles may hold transient locks briefly.
+                def _handle_readonly(func, path, exc_info):  # type: ignore[no-untyped-def]
+                    try:
+                        os.chmod(path, 0o700)
+                        func(path)
+                    except PermissionError:
+                        raise
+
+                for attempt in range(8):
+                    if not self.worktree_dir.exists():
+                        break
+                    try:
+                        shutil.rmtree(self.worktree_dir, onexc=_handle_readonly)
+                        break
+                    except PermissionError:
+                        if attempt == 7:
+                            shutil.rmtree(self.worktree_dir, ignore_errors=True)
+                        else:
+                            time.sleep(0.05 * (attempt + 1))
+
             self._active = False
-            return
-
-        if self._used_native_worktree and (self.target_repo / ".git").exists():
-            _run_git(["worktree", "remove", str(self.worktree_dir), "--force"], cwd=self.target_repo)
-            _run_git(["worktree", "prune"], cwd=self.target_repo)
-
-        if self.worktree_dir.exists():
-            # On Windows, git packs can hold read-only flags; clear before rmtree.
-            def _handle_readonly(func, path, exc_info):  # type: ignore[no-untyped-def]
-                os.chmod(path, 0o700)
-                func(path)
-
-            shutil.rmtree(self.worktree_dir, onexc=_handle_readonly)
-
-        self._active = False

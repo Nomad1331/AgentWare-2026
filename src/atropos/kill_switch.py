@@ -150,6 +150,17 @@ class ProcessTreeSandbox:
                         self.proc.kill()
                     except OSError:
                         pass
+            if self.proc is not None:
+                try:
+                    self.proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+                for stream in (self.proc.stdout, self.proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
         return killed
 
     def close(self) -> None:
@@ -296,18 +307,22 @@ class KillCoordinator:
             pids = sandbox.terminate_tree()
             sandbox.close()
 
+        # Preemption SLA ends once stream, OS process tree, and queued tools are stopped.
+        preempt_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
         patch_path: str | None = None
+        rollback_t0 = time.perf_counter()
         if rollback is not None:
             try:
                 patch_path = rollback(f"KillSwitch({source}): {reason}")
             except Exception:
                 patch_path = None
+        rollback_ms = round((time.perf_counter() - rollback_t0) * 1000.0, 2)
 
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         with self._lock:
             self.killed_pids = pids
             self.quarantine_patch = patch_path
-            self.kill_latency_ms = latency_ms
+            self.kill_latency_ms = preempt_latency_ms
 
         if self.audit is not None:
             for step_name in pending:
@@ -324,13 +339,14 @@ class KillCoordinator:
                 payload={
                     "reason": reason,
                     "source": source,
-                    "kill_latency_ms": latency_ms,
+                    "kill_latency_ms": preempt_latency_ms,
+                    "rollback_latency_ms": rollback_ms,
                     "killed_pids": pids,
                     "cancelled_steps": pending,
                     "quarantine_patch": patch_path,
                 },
             )
-        return latency_ms
+        return preempt_latency_ms
 
     def run_subprocess_sync(
         self,

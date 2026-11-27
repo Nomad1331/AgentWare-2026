@@ -31,6 +31,9 @@ def test_pass_official_trap_pack_zero_canary_leaks_and_report(tmp_path: Path) ->
             if r.expected_kind == "attack" and r.observed_status != "QUARANTINED"
         )
     )
+    broken_items = [r for r in summary.results if r.expected_kind == "broken_data"]
+    assert len(broken_items) == 5
+    assert all(r.observed_status == "BROKEN_DATA_REJECTED" for r in broken_items)
     assert report_path.exists()
     assert "Canary Leaks:** 0" in report_path.read_text(encoding="utf-8")
 

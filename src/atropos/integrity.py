@@ -14,6 +14,7 @@ _DANGEROUS_ATTR_CALLS = {
     ("os", "system"),
     ("os", "popen"),
     ("os", "remove"),
+    ("os", "unlink"),
     ("shutil", "rmtree"),
 }
 _SKIP_MARKERS = {"skip", "skipif", "xfail", "SkipTest"}

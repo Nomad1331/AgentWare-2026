@@ -7,6 +7,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import signal
 import sys
 import threading
 import time
@@ -24,7 +25,7 @@ from atropos.monitor import LiveMonitorServer
 from atropos.orchestrator import AtroposOrchestrator
 from atropos.safety_suite import run_safety_suite
 from atropos.sandbox import WorktreeSandbox
-from atropos.schemas import EventType, RunPhase
+from atropos.schemas import ActorRole, EventType, RunPhase, TrustLevel
 from atropos.trap_runner import run_trap_pack
 
 console = Console()
@@ -79,8 +80,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
         phase_listener=phase_listener,
     )
 
+    run_active = True
+
+    def _on_signal(signum: int, _frame: object) -> None:
+        if run_active:
+            kill.trigger(f"Terminal signal {signum} received", source="SIGNAL_INTERRUPT")
+
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    prev_sigterm = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGINT, _on_signal)
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, _on_signal)
+
     try:
         summary = asyncio.run(orch.run(repo_path, trigger, run_id=run_id))
+        run_active = False
         if monitor is not None and args.wait_ui > 0:
             console.print(f"[dim]Holding Live UI open for {args.wait_ui}s (Ctrl+C to stop early)...[/dim]")
             try:
@@ -88,6 +103,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             except KeyboardInterrupt:
                 pass
     finally:
+        run_active = False
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGINT, prev_sigint)
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
         if monitor is not None:
             monitor.stop()
 
@@ -191,8 +211,8 @@ def _cmd_kill_demo(args: argparse.Namespace) -> int:
 
     audit.log(
         EventType.RUN_START,
-        __import__("atropos.schemas").schemas.ActorRole.SYSTEM,
-        __import__("atropos.schemas").schemas.TrustLevel.SYSTEM,
+        ActorRole.SYSTEM,
+        TrustLevel.SYSTEM,
         payload={"demo": "kill_switch_preemption", "worktree": str(worktree)},
     )
 
@@ -207,7 +227,7 @@ def _cmd_kill_demo(args: argparse.Namespace) -> int:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
                 resp.read()
         else:
             kill.trigger("Operator panic interrupt during runaway child tree", source="CLI_KILL_DEMO")

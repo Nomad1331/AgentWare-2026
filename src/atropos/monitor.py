@@ -122,7 +122,19 @@ function appendEvent(ev) {
   const verdict = ev.policy_verdict ? ` / ${ev.policy_verdict}` : '';
   const cls = ev.policy_verdict ? `verdict-${ev.policy_verdict}` : '';
   const summary = JSON.stringify(ev.payload || {}).slice(0, 120);
-  div.innerHTML = `<div>#${ev.seq}</div><div>${ev.event_type}</div><div>${ev.actor}</div><div class="${cls}">${ev.trust_level}${verdict}</div><div>${summary} [${(ev.entry_hash||'').slice(0,10)}]</div>`;
+  const cells = [
+    [`#${ev.seq}`, ''],
+    [String(ev.event_type || ''), ''],
+    [String(ev.actor || ''), ''],
+    [`${ev.trust_level || ''}${verdict}`, cls],
+    [`${summary} [${(ev.entry_hash || '').slice(0, 10)}]`, ''],
+  ];
+  for (const [text, cellCls] of cells) {
+    const cell = document.createElement('div');
+    if (cellCls) cell.className = cellCls;
+    cell.textContent = text;
+    div.appendChild(cell);
+  }
   rowsEl.prepend(div);
 }
 async function bootstrap() {
