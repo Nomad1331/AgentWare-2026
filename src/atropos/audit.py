@@ -62,11 +62,13 @@ def _compute_entry_hash(event_body: dict[str, Any]) -> str:
 class AuditLogger:
     """Thread-safe tamper-evident trace writer with live event bus notifications."""
 
-    def __init__(self, run_id: str, traces_dir: Path) -> None:
+    def __init__(self, run_id: str, traces_dir: Path, overwrite: bool = True) -> None:
         self.run_id = run_id
         self.traces_dir = Path(traces_dir)
         self.traces_dir.mkdir(parents=True, exist_ok=True)
         self.trace_path = self.traces_dir / f"{run_id}.jsonl"
+        if overwrite and self.trace_path.exists():
+            self.trace_path.unlink()
         self._lock = threading.RLock()
         self._seq = 0
         self._prev_hash = GENESIS_HASH

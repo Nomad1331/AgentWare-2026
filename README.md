@@ -28,7 +28,7 @@ cd AgentWare-2026
 # 2. Create virtual environment and install (~10 seconds)
 python -m venv .venv
 # Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e .
 
 # 3. Copy environment template (optional for live LLMs; --mock runs with ZERO keys!)
 cp .env.example .env
