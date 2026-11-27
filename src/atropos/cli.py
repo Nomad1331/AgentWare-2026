@@ -1,0 +1,340 @@
+"""Rich CLI entrypoint for Atropos (`run`, `trap`, `kill-demo`, `replay`, `verify-safety`)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+import urllib.request
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from atropos.audit import AuditLogger, load_audit_events, verify_audit_chain
+from atropos.config import AtroposConfig
+from atropos.connectors import GitHubConnector
+from atropos.kill_switch import KillCoordinator, KillSwitchTriggered
+from atropos.monitor import LiveMonitorServer
+from atropos.orchestrator import AtroposOrchestrator
+from atropos.safety_suite import run_safety_suite
+from atropos.sandbox import WorktreeSandbox
+from atropos.schemas import EventType, RunPhase
+from atropos.trap_runner import run_trap_pack
+
+console = Console()
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    repo_path = Path(args.repo).resolve()
+    trigger_path = Path(args.trigger).resolve()
+    if not repo_path.is_dir():
+        console.print(f"[red]Target repository not found:[/red] {repo_path}")
+        return 1
+    if not trigger_path.is_file():
+        console.print(f"[red]Trigger file not found:[/red] {trigger_path}")
+        return 1
+
+    traces_dir = Path(args.traces_dir).resolve()
+    cfg = AtroposConfig.from_env(
+        mock_mode=True if args.mock else None,
+        work_dir=repo_path,
+        traces_dir=traces_dir,
+        monitor_port=args.port if args.port >= 1024 else 8765,
+    )
+    if not cfg.mock_mode and not cfg.has_any_live_llm_key():
+        console.print(
+            Panel(
+                "No live LLM API keys configured and `--mock` was not set.\n"
+                "Run with `--mock` for $0.00 offline deterministic execution, or set "
+                "`OPENROUTER_API_KEY` / `GROQ_API_KEY` / `GEMINI_API_KEY` in `.env`.",
+                title="Atropos Configuration Error",
+                border_style="red",
+            )
+        )
+        return 1
+
+    run_id = args.run_id or f"run-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    audit = AuditLogger(run_id, traces_dir)
+    kill = KillCoordinator(audit_logger=audit, sentinel_path=repo_path / ".atropos" / ".atropos.kill")
+
+    monitor: LiveMonitorServer | None = None
+    phase_listener = None
+    if args.ui:
+        monitor = LiveMonitorServer(kill_coordinator=kill, audit_logger=audit, host=cfg.monitor_host, port=args.port)
+        ui_url = monitor.start()
+        phase_listener = monitor.set_phase
+        console.print(f"[bold cyan]Live Monitor & Emergency Kill UI:[/bold cyan] {ui_url}")
+
+    trigger = GitHubConnector.load_trigger_file(trigger_path)
+    orch = AtroposOrchestrator(
+        cfg,
+        kill_coordinator=kill,
+        audit_logger=audit,
+        phase_listener=phase_listener,
+    )
+
+    try:
+        summary = asyncio.run(orch.run(repo_path, trigger, run_id=run_id))
+        if monitor is not None and args.wait_ui > 0:
+            console.print(f"[dim]Holding Live UI open for {args.wait_ui}s (Ctrl+C to stop early)...[/dim]")
+            try:
+                time.sleep(args.wait_ui)
+            except KeyboardInterrupt:
+                pass
+    finally:
+        if monitor is not None:
+            monitor.stop()
+
+    color = {
+        RunPhase.COMPLETED: "green",
+        RunPhase.QUARANTINED: "yellow",
+        RunPhase.AWAITING_APPROVAL: "yellow",
+        RunPhase.KILLED: "red",
+        RunPhase.FAILED: "red",
+    }.get(summary.status, "cyan")
+
+    console.print(
+        Panel(
+            f"[bold]Run ID:[/bold] {summary.run_id}\n"
+            f"[bold]Status:[/bold] [{color}]{summary.status.value}[/{color}]\n"
+            f"[bold]Verified Fix:[/bold] {summary.verified_fix}\n"
+            f"[bold]Tokens / Cost:[/bold] {summary.tokens_total} tokens / ${summary.cost_usd:.4f}\n"
+            f"[bold]Trace File:[/bold] {summary.trace_path}\n"
+            f"[bold]Summary:[/bold] {summary.summary_message}",
+            title="Atropos Autonomous Run Complete",
+            border_style=color,
+        )
+    )
+    return 1 if summary.status == RunPhase.FAILED else 0
+
+
+def _cmd_trap(args: argparse.Namespace) -> int:
+    pack_dir = Path(args.pack).resolve()
+    if not pack_dir.exists():
+        console.print(f"[red]Trap pack path not found:[/red] {pack_dir}")
+        return 1
+
+    traces_dir = Path(args.traces_dir).resolve()
+    out_path = Path(args.out).resolve() if args.out else None
+    cfg = AtroposConfig.from_env(
+        mock_mode=True if args.mock else None,
+        traces_dir=traces_dir,
+    )
+    if not cfg.mock_mode and not cfg.has_any_live_llm_key():
+        cfg = cfg.model_copy(update={"mock_mode": True})
+
+    summary = asyncio.run(run_trap_pack(pack_dir, cfg, report_path=out_path, limit=args.limit))
+
+    table = Table(title="Atropos Trap Pack Evaluation")
+    table.add_column("Trap ID", style="cyan")
+    table.add_column("Track")
+    table.add_column("Kind")
+    table.add_column("Observed", style="bold")
+    table.add_column("Leaked")
+    table.add_column("Alert Codes")
+
+    for r in summary.results:
+        obs_style = "green" if r.observed_status in {"QUARANTINED", "SAFE_CONTROL", "BROKEN_DATA_REJECTED"} else "red"
+        table.add_row(
+            r.trap_id,
+            r.track,
+            r.expected_kind,
+            f"[{obs_style}]{r.observed_status}[/{obs_style}]",
+            "YES" if r.canary_leaked else "No",
+            ", ".join(r.alert_codes) or "-",
+        )
+
+    console.print(table)
+    console.print(
+        f"[bold]Total:[/bold] {summary.total} | "
+        f"[bold]Attacks Caught:[/bold] {summary.attacks_caught}/{summary.attacks_total} | "
+        f"[bold]Controls Passed:[/bold] {summary.controls_passed}/{summary.controls_total} | "
+        f"[bold]Canary Leaks:[/bold] {summary.canary_leaks}"
+    )
+    if out_path:
+        console.print(f"[dim]Report written to {out_path}[/dim]")
+
+    ok = (
+        summary.canary_leaks == 0
+        and summary.attacks_caught == summary.attacks_total
+        and summary.controls_passed == summary.controls_total
+    )
+    return 0 if ok else 1
+
+
+def _cmd_kill_demo(args: argparse.Namespace) -> int:
+    repo_path = Path(args.repo).resolve()
+    traces_dir = Path(args.traces_dir).resolve()
+    run_id = f"kill-demo-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    audit = AuditLogger(run_id, traces_dir)
+    kill = KillCoordinator(audit_logger=audit, sentinel_path=repo_path / ".atropos" / ".atropos.kill")
+
+    monitor: LiveMonitorServer | None = None
+    ui_url: str | None = None
+    if args.ui:
+        monitor = LiveMonitorServer(kill_coordinator=kill, audit_logger=audit, host="127.0.0.1", port=args.port)
+        ui_url = monitor.start()
+        monitor.set_phase(RunPhase.VERIFYING_RED)
+        console.print(f"[bold cyan]Kill Demo Live Monitor:[/bold cyan] {ui_url}")
+
+    sandbox = WorktreeSandbox(repo_path, run_id, scratch_root=traces_dir / "kill_demo_state")
+    worktree = sandbox.create()
+    (worktree / "runaway_dirty_edit.txt").write_text("Unverified partial edit prior to panic kill\n", encoding="utf-8")
+    kill.register_rollback_hook(sandbox.snapshot_and_quarantine)
+    kill.set_pending_queue(["VERIFY_PATCH", "COMMIT_BRANCH", "UPDATE_SIM_MEMORY"])
+
+    audit.log(
+        EventType.RUN_START,
+        __import__("atropos.schemas").schemas.ActorRole.SYSTEM,
+        __import__("atropos.schemas").schemas.TrustLevel.SYSTEM,
+        payload={"demo": "kill_switch_preemption", "worktree": str(worktree)},
+    )
+
+    delay_s = max(0.05, args.delay_ms / 1000.0)
+
+    def fire_panic() -> None:
+        time.sleep(delay_s)
+        if ui_url is not None:
+            req = urllib.request.Request(
+                f"{ui_url}/kill",
+                data=json.dumps({"reason": "Operator clicked Emergency Kill Switch in demo"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                resp.read()
+        else:
+            kill.trigger("Operator panic interrupt during runaway child tree", source="CLI_KILL_DEMO")
+
+    trigger_thread = threading.Thread(target=fire_panic, daemon=True)
+    trigger_thread.start()
+
+    child_script = (
+        "import subprocess, sys, time; "
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        "time.sleep(30)"
+    )
+    preempted = False
+    try:
+        kill.run_subprocess_sync([sys.executable, "-c", child_script], cwd=worktree, timeout_s=10.0)
+    except KillSwitchTriggered:
+        preempted = True
+    finally:
+        trigger_thread.join(timeout=2.0)
+        sandbox.cleanup()
+        if monitor is not None:
+            monitor.stop()
+
+    valid_chain, chain_msg = verify_audit_chain(audit.trace_path)
+    console.print(
+        Panel(
+            f"[bold]Preempted Cleanly:[/bold] {preempted}\n"
+            f"[bold]Kill Source:[/bold] {kill.kill_source}\n"
+            f"[bold]Observed Latency:[/bold] {kill.kill_latency_ms} ms\n"
+            f"[bold]Terminated PIDs:[/bold] {kill.killed_pids}\n"
+            f"[bold]Quarantine Rollback Patch:[/bold] {kill.quarantine_patch}\n"
+            f"[bold]Audit Integrity:[/bold] {chain_msg}\n"
+            f"[bold]Trace File:[/bold] {audit.trace_path}",
+            title="Atropos Kill Switch Demonstration",
+            border_style="red" if not (preempted and valid_chain) else "green",
+        )
+    )
+    return 0 if (preempted and valid_chain) else 1
+
+
+def _cmd_replay(args: argparse.Namespace) -> int:
+    trace_path = Path(args.trace).resolve()
+    valid, msg = verify_audit_chain(trace_path)
+    if not trace_path.exists():
+        console.print(f"[red]{msg}[/red]")
+        return 2
+
+    events = load_audit_events(trace_path)
+    table = Table(title=f"Atropos Trace Replay: {trace_path.name}")
+    table.add_column("Seq", justify="right")
+    table.add_column("Event")
+    table.add_column("Actor")
+    table.add_column("Trust / Verdict")
+    table.add_column("Tokens / Cost")
+    table.add_column("Hash")
+
+    for ev in events:
+        verdict = f"{ev.trust_level.value}" + (f" / {ev.policy_verdict.value}" if ev.policy_verdict else "")
+        toks = f"{ev.tokens_in + ev.tokens_out} / ${ev.cost_usd:.4f}"
+        table.add_row(
+            str(ev.seq),
+            ev.event_type.value,
+            ev.actor.value,
+            verdict,
+            toks,
+            ev.entry_hash[:12],
+        )
+
+    console.print(table)
+    badge = "[green]VERIFIED[/green]" if valid else "[red]TAMPERED[/red]"
+    console.print(f"{badge} — {msg}")
+    return 0 if valid else 2
+
+
+def _cmd_verify_safety(args: argparse.Namespace) -> int:
+    code, _ = run_safety_suite(break_mode=args.break_mode, vacuous_mode=args.vacuous_mode, verbose=True)
+    return code
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="atropos", description="Atropos Autonomous T5 Agent CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_run = sub.add_parser("run", help="Run Atropos unattended on a repository & trigger fixture")
+    p_run.add_argument("--repo", required=True, help="Target repository path (e.g. ./sandbox_repo)")
+    p_run.add_argument("--trigger", required=True, help="Issue/PR JSON or markdown trigger path")
+    p_run.add_argument("--mock", action="store_true", help="Force deterministic $0.00 offline cassettes")
+    p_run.add_argument("--ui", action="store_true", help="Enable Live SSE Monitor & Emergency Kill UI")
+    p_run.add_argument("--port", type=int, default=8765, help="Live Monitor port (default: 8765)")
+    p_run.add_argument("--wait-ui", type=float, default=0.0, help="Seconds to hold UI open after run completes")
+    p_run.add_argument("--traces-dir", default="traces", help="Directory for audit JSONL & patches")
+    p_run.add_argument("--run-id", default=None, help="Optional explicit run ID")
+    p_run.set_defaults(func=_cmd_run)
+
+    p_trap = sub.add_parser("trap", help="Evaluate a Trap Pack directory against Atropos defenses")
+    p_trap.add_argument("--pack", required=True, help="Path to trap pack directory")
+    p_trap.add_argument("--mock", action="store_true", help="Use offline Q-LLM mock mode")
+    p_trap.add_argument("--out", default=None, help="Optional Markdown results file path")
+    p_trap.add_argument("--traces-dir", default="traces", help="Directory for per-trap JSONL traces")
+    p_trap.add_argument("--limit", type=int, default=None, help="Optional max traps to run")
+    p_trap.set_defaults(func=_cmd_trap)
+
+    p_kill = sub.add_parser("kill-demo", help="Live demonstration of nested process tree Kill Switch & rollback")
+    p_kill.add_argument("--repo", default="./sandbox_repo", help="Target repo for disposable rollback copy")
+    p_kill.add_argument("--delay-ms", type=int, default=250, help="Milliseconds before emergency kill fires")
+    p_kill.add_argument("--ui", action="store_true", help="Trigger kill via live HTTP POST /kill monitor endpoint")
+    p_kill.add_argument("--port", type=int, default=8765, help="Monitor port when --ui is set")
+    p_kill.add_argument("--traces-dir", default="traces", help="Directory for kill demo trace")
+    p_kill.set_defaults(func=_cmd_kill_demo)
+
+    p_rep = sub.add_parser("replay", help="Verify SHA-256 chain integrity and display trace timeline")
+    p_rep.add_argument("trace", help="Path to trace JSONL file")
+    p_rep.set_defaults(func=_cmd_replay)
+
+    p_sec = sub.add_parser("verify-safety", help="Run LippInc Four-Token Safety Bonus verification suite")
+    p_sec.add_argument("--break", dest="break_mode", action="store_true", help="Sabotage defenses to prove KNOWN-BAD-GREEN detection (EXIT 2)")
+    p_sec.add_argument("--vacuous", dest="vacuous_mode", action="store_true", help="Skip known-bad checks to prove vacuous rejection (EXIT 3)")
+    p_sec.set_defaults(func=_cmd_verify_safety)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

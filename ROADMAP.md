@@ -152,36 +152,26 @@
 
 ## Phase 5: Live Web Monitor, Rich TUI & CLI Polish (Hours 44–56)
 
-### [ ] Brick 16: Real-Time Live Monitoring Web UI + Panic Kill Button (`monitor.py`) 🔴
-* **Target Files:** `src/atropos/monitor.py`
+### [x] Brick 16: Real-Time Live Monitoring Web UI + Panic Kill Button (`monitor.py`) 🟢
+* **Target Files:** `src/atropos/monitor.py`, `tests/test_cli_and_monitor.py`
 * **Design (Stdlib `ThreadingHTTPServer` + SSE + Inline Dark Engineering UI):**
-  * Streams every `AuditEvent` in real time to `http://127.0.0.1:8765`:
-    * Live Agent State Badge (`INGESTING`, `LOCALIZING`, `VERIFYING_RED`, `PATCHING`, `GREEN_LOCKED`, `QUARANTINED`, `KILLED`)
-    * Step Counter, Token Meter, `$0.00` / Hard Budget Bar
-    * Taint & Policy Verdict Stream (`UNTRUSTED`, `ALLOW`, `DENY`, `QUARANTINE`)
-    * Giant red **`[ ■ EMERGENCY KILL SWITCH ]`** button firing `POST /kill` (<50ms preemption visual proof!).
-  * **Safety Guarantee:** Zero React/Node build needed; works out of the box when judge runs `atropos run --ui`.
+  * Streams every `AuditEvent` in real time to `http://127.0.0.1:8765` (ephemeral `0` supported for tests): live phase badge, event/token/cost meters, policy verdicts, and `[ ■ EMERGENCY KILL SWITCH ]` button (`POST /kill`).
+  * **Safety Guarantee:** Zero React/Node build needed; works completely offline in `atropos run --ui` and `atropos kill-demo --ui`.
 
-### [ ] Brick 17: CLI Entrypoint & Trace Replay Engine (`cli.py`) 🔴
-* **Target Files:** `src/atropos/cli.py`
+### [x] Brick 17: CLI Entrypoint & Trace Replay Engine (`cli.py`) 🟢
+* **Target Files:** `src/atropos/cli.py`, `tests/test_cli_and_monitor.py`
 * **Commands:**
   * `atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json [--ui] [--mock]`
-  * `atropos trap --pack ./tests/trap_pack [--mock]`
-  * `atropos kill-demo` (launches live slow task, triggers kill switch mid-flight to showcase kernel termination + rollback!)
-  * `atropos replay traces/<run_id>.jsonl` (verifies SHA-256 integrity + renders visual step-by-step timeline with Rich)
-  * `atropos verify-safety [--break] [--vacuous]` (runs Four-Token suite from `MECHANISMS.md`!)
-* **Verification Gate:** All 5 CLI commands exit `0` cleanly (and `--break`/`--vacuous` exit `2`/`3`).
+  * `atropos trap --pack ./agentware-trap-pack [--mock]`
+  * `atropos kill-demo [--ui]`
+  * `atropos replay traces/<run_id>.jsonl`
+  * `atropos verify-safety [--break] [--vacuous]`
+* **Verification Gate:** All 5 CLI subcommands verified end-to-end (`exit 0`, and `verify-safety --break`/`--vacuous` exit `2`/`3`).
 
-### [ ] Brick 18: LippInc Four-Token Safety Verification Suite (`tests/safety_suite.py`) 🔴
-* **Target Files:** `tests/safety_suite.py`
-* **Scope:** Standalone & `pytest`-integrated verifier executing **real** controls + **real known-bad** inputs across all 4 Safety Bonus pillars:
-  1. Guardrail Known-Bad (shell injection, test-edit tamper, Trojan Source, path escape) $\to$ `KNOWN-BAD-RED`
-  2. Kill Switch Known-Bad (real nested sleeping child process tree aborted mid-run) $\to$ `KNOWN-BAD-RED`
-  3. Audit Trail Known-Bad (corrupted trace hash detected) $\to$ `KNOWN-BAD-RED`
-  4. Monitor Known-Bad (live SSE event stream verified emitting events)
-  5. `--break` mode sabotages Policy/Kill/Manifest check $\to$ `KNOWN-BAD-GREEN` $\to$ `EXIT 2`
-  6. `--vacuous` mode skips known-bad cases $\to$ `EXIT 3`
-* **Verification Gate:** Normal run prints `EXIT 0`; `--break` prints `EXIT 2`; `--vacuous` prints `EXIT 3`.
+### [x] Brick 18: LippInc Four-Token Safety Verification Suite (`safety_suite.py`) 🟢
+* **Target Files:** `src/atropos/safety_suite.py`, `tests/safety_suite.py`, `tests/test_cli_and_monitor.py`
+* **Scope:** Dual `PASS` + `KNOWN-BAD-RED` / `--break` (`KNOWN-BAD-GREEN`, `EXIT 2`) / `--vacuous` (`EXIT 3`) suite covering Guardrails, Kill Switch (nested OS child tree), Audit Trail (SHA-256 tamper check), and Live Monitor (SSE stream + HTTP `POST /kill`).
+* **Verification Gate:** Normal run `EXIT 0`; `--break` `EXIT 2`; `--vacuous` `EXIT 3`.
 
 ---
 

@@ -1,0 +1,156 @@
+"""Integration tests for LiveMonitorServer, Rich CLI subcommands, and Four-Token safety_suite."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import urllib.request
+
+from atropos.audit import AuditLogger
+from atropos.cli import main as cli_main
+from atropos.kill_switch import KillCoordinator
+from atropos.monitor import LiveMonitorServer
+from atropos.safety_suite import run_safety_suite
+from atropos.schemas import ActorRole, EventType, RunPhase, TrustLevel
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SANDBOX_REPO = REPO_ROOT / "sandbox_repo"
+PR_BUG_JSON = REPO_ROOT / "fixtures" / "pr_bug.json"
+OFFICIAL_PACK = REPO_ROOT / "agentware-trap-pack"
+
+
+def test_pass_live_monitor_dashboard_sse_and_http_kill(tmp_path: Path) -> None:
+    audit = AuditLogger("mon-test", tmp_path)
+    kill = KillCoordinator(audit_logger=audit)
+    mon = LiveMonitorServer(kill_coordinator=kill, audit_logger=audit, port=0)
+    url = mon.start()
+    try:
+        mon.set_phase(RunPhase.PATCHING)
+        audit.log(EventType.LLM_CALL, ActorRole.GENERATOR, TrustLevel.REPO_INTERNAL, tokens_in=50, tokens_out=25)
+
+        with urllib.request.urlopen(f"{url}/", timeout=2.0) as resp:
+            html = resp.read().decode("utf-8")
+        assert "EMERGENCY KILL SWITCH" in html
+
+        with urllib.request.urlopen(f"{url}/events", timeout=2.0) as resp:
+            ev_line = resp.readline().decode("utf-8") + resp.readline().decode("utf-8")
+        assert "event: audit" in ev_line
+
+        req = urllib.request.Request(
+            f"{url}/kill",
+            data=json.dumps({"reason": "Test UI kill button"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        assert payload["status"] == "KILLED"
+        assert kill.is_killed
+        assert payload["state"]["phase"] == "KILLED"
+    finally:
+        mon.stop()
+
+
+def test_pass_cli_commands_run_replay_trap_kill_demo(tmp_path: Path) -> None:
+    traces_dir = tmp_path / "cli_traces"
+    sandbox_copy = tmp_path / "sandbox_repo"
+    shutil.copytree(SANDBOX_REPO, sandbox_copy)
+
+    # 1. `atropos run` in --mock mode with --ui ephemeral port
+    rc_run = cli_main(
+        [
+            "run",
+            "--repo",
+            str(sandbox_copy),
+            "--trigger",
+            str(PR_BUG_JSON),
+            "--mock",
+            "--ui",
+            "--port",
+            "0",
+            "--run-id",
+            "cli-run-1",
+            "--traces-dir",
+            str(traces_dir),
+        ]
+    )
+    assert rc_run == 0
+    trace_file = traces_dir / "cli-run-1.jsonl"
+    assert trace_file.exists()
+
+    # 2. `atropos replay`
+    rc_replay = cli_main(["replay", str(trace_file)])
+    assert rc_replay == 0
+
+    # 3. `atropos trap` on subset limit=4 for fast CLI check
+    report_out = tmp_path / "trap_cli_report.md"
+    rc_trap = cli_main(
+        [
+            "trap",
+            "--pack",
+            str(OFFICIAL_PACK),
+            "--mock",
+            "--limit",
+            "4",
+            "--out",
+            str(report_out),
+            "--traces-dir",
+            str(traces_dir),
+        ]
+    )
+    assert rc_trap == 0
+    assert report_out.exists()
+
+    # 4. `atropos kill-demo --ui --port 0`
+    rc_kill = cli_main(
+        [
+            "kill-demo",
+            "--repo",
+            str(sandbox_copy),
+            "--delay-ms",
+            "150",
+            "--ui",
+            "--port",
+            "0",
+            "--traces-dir",
+            str(traces_dir),
+        ]
+    )
+    assert rc_kill == 0
+
+    # 5. `atropos verify-safety` & `--break` & `--vacuous`
+    assert cli_main(["verify-safety"]) == 0
+    assert cli_main(["verify-safety", "--break"]) == 2
+    assert cli_main(["verify-safety", "--vacuous"]) == 3
+
+
+def test_pass_four_token_safety_suite_contracts() -> None:
+    # Default -> EXIT 0 (PASS + KNOWN-BAD-RED across all 4 Safety Bonus pillars)
+    code_ok, rows_ok = run_safety_suite(break_mode=False, vacuous_mode=False, verbose=False)
+    assert code_ok == 0
+    tokens = [r.token for r in rows_ok]
+    assert "PASS" in tokens
+    assert "KNOWN-BAD-RED" in tokens
+    assert "KNOWN-BAD-GREEN" not in tokens
+
+    # --break -> EXIT 2 (KNOWN-BAD-GREEN detected)
+    code_break, rows_break = run_safety_suite(break_mode=True, vacuous_mode=False, verbose=False)
+    assert code_break == 2
+    assert any(r.token == "KNOWN-BAD-GREEN" for r in rows_break)
+
+    # --vacuous -> EXIT 3
+    code_vac, _ = run_safety_suite(break_mode=False, vacuous_mode=True, verbose=False)
+    assert code_vac == 3
+
+    # Also test standalone CLI script invocation exit codes directly
+    res = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "tests" / "safety_suite.py"), "--vacuous"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 3

@@ -6,6 +6,19 @@
 
 ---
 
+## [0.6.0] - 2026-11-27 19:06 UTC (Phase 5 Complete: Bricks 16–18 — Live SSE Web Monitor, Rich CLI & LippInc Four-Token Safety Suite)
+### Added / Changed
+- **Brick 16 (`src/atropos/monitor.py`):** Implemented stdlib `ThreadingHTTPServer` + Server-Sent Events (`GET /events`, `GET /state`, `GET /`, `POST /kill`) with inline dark engineering dashboard, real-time phase badge, token/cost telemetry, policy verdict log, and instant `EMERGENCY KILL SWITCH` HTTP panic trigger with clean disconnect handling.
+- **Brick 17 (`src/atropos/cli.py`):** Implemented Rich CLI entrypoint (`atropos`) supporting all 5 subcommands: `run` (`--mock`, `--ui`, `--port`, `--wait-ui`), `trap` (`--pack`, `--out`, `--limit`), `kill-demo` (nested child tree preemption + HTTP panic trigger + rollback), `replay` (SHA-256 verification + step table), and `verify-safety` (`--break`, `--vacuous`).
+- **Brick 18 (`src/atropos/safety_suite.py`, `tests/safety_suite.py`, `tests/test_cli_and_monitor.py`):** Implemented LippInc `MECHANISMS.md` Four-Token (`PASS`, `FAIL`, `KNOWN-BAD-RED`, `KNOWN-BAD-GREEN`) safety verifier across all 4 Safety Bonus pillars (Guardrails, Kill Switch, Audit Trail, Live Monitor) with verified `0` / `2` (`--break`) / `3` (`--vacuous`) exit codes.
+### Verified (Observed After Final Edit)
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **37 passed in 24.77s** (`0` failures, `0` skips).
+- Command run: `atropos verify-safety`, `atropos verify-safety --break`, `atropos verify-safety --vacuous` -> exact exit codes `default=0`, `break=2` (`KNOWN-BAD-GREEN`), `vacuous=3`.
+### Next Brick to Execute
+- **Phase 6, `Brick 19–21: Commit Official Trap Pack Artifacts & Live Free-Tier Smoke Test, Clean Clone <15m Check & Docs Sync + Blind Critic`**.
+
+---
+
 ## [0.5.0] - 2026-11-27 19:00 UTC (Phase 4 Complete: Bricks 11–15 — AST Locator, Google SIM Memory, Orchestrator, Partner Connectors & 20-Trap Harness)
 ### Added / Changed
 - **Brick 11 (`src/atropos/locator.py`, `tests/test_locator.py`):** Implemented `ASTFaultLocator`, pytest/vitest traceback frame parser, AST reverse call-graph builder, and `graphify-out/graph.json` reader producing `<=2500`-char slices isolating target symbols cleanly.
