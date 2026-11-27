@@ -6,6 +6,20 @@
 
 ---
 
+## [0.3.0] - 2026-11-27 18:36 UTC (Phase 2 Complete: Bricks 04–07 — Kernel Kill Switch, Forge Sandbox, Policy Engine & AST Integrity)
+### Added / Changed
+- **Brick 04 (`src/atropos/kill_switch.py`, `tests/test_kill_switch.py`):** Implemented cross-platform `ProcessTreeSandbox` (Windows `ctypes` Win32 Job Objects with `JobObjectExtendedLimitInformation=9` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`; POSIX `start_new_session=True` + `os.killpg SIGKILL`) and `KillCoordinator` with 20ms polling, async task cancellation, `.atropos.kill` sentinel trigger, duplicate-loop (`>=3`) & consecutive-violation (`>=2`) watchdogs, queued tool cancellation logging, and rollback hook execution.
+- **Brick 05 (`src/atropos/sandbox.py`, `tests/test_sandbox.py`):** Implemented `WorktreeSandbox` supporting both standalone native `git worktree` and subdirectory snapshot isolation, preserving original repos cleanly while exporting `.atropos/quarantine/<run_id>.patch` forensic diffs and `commit_verified_patch()`.
+- **Brick 06 (`src/atropos/policy.py`, `tests/test_policy_and_taint.py`):** Implemented `sanitize_untrusted_text()` (Unicode BiDi/zero-width Trojan Source, ANSI escapes, injection rules) and `PolicyEngine` enforcing path sandboxing, secret-in-diff scanning, test/CI locks (`DENY`), nested sensitive path escalation (`REQUIRE_APPROVAL` for `auth/`, `migrations/`, `requirements.txt`), and `shell=False` allowlisted command execution (`pytest`, `-m unittest`, `ruff`, read-only `git`).
+- **Brick 07 (`src/atropos/integrity.py`, `tests/test_integrity_guard.py`):** Implemented `capture_test_manifest()`, `verify_test_manifest()`, `ast_check_source_patch()`, and `ast_check_repro_test()` blocking assertion deletions, `except: pass`, `eval`/`os.system`, `@pytest.mark.skip`, and vacuous `assert True` reproduction tests.
+### Verified (Observed After Final Edit)
+- Command run: `pytest -v` in `I:\Career\AgentWare`.
+- **20 passed in 3.95s** (0 failures, 0 skips), including live Windows child process tree termination check against OS `tasklist` (`kill_latency_ms < 500ms`), sentinel/watchdog halts, Trojan Source BiDi quarantine, test-tamper manifest rejection, and AST fake-green checks.
+### Next Brick to Execute
+- **Phase 3, `Brick 08: Zero-Cost Async LLM Router & Deterministic Mock Cassettes (src/atropos/llm.py, src/atropos/cassettes.py, tests/test_llm_router.py)`**.
+
+---
+
 ## [0.2.0] - 2026-11-27 18:23 UTC (Phase 1 Complete: Bricks 02 & 03)
 ### Added / Changed
 - Added `APIs.txt` and `*secrets*` to `.gitignore` and extended `.env.example` with empty placeholders for optional partner integrations (`KEENABLE_API_KEY`, `ONBUZZ_API_KEY`, `SOLARI_API_KEY`, `AKTA_API_KEY`).

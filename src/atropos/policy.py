@@ -1,0 +1,254 @@
+"""Deterministic Code Policy Engine, Trojan Source sanitizer, and command/path ACL."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+from atropos.schemas import PolicyResult, PolicyVerdict, SecurityAlert
+
+# Bidirectional overrides & invisible zero-width Unicode chars (Trojan Source / CVE-2021-42574)
+_BIDI_AND_INVISIBLE_RE = re.compile(
+    r"[\u202a-\u202e\u2066-\u2069\u200e\u200f\u200b-\u200d\ufeff\u2060]"
+)
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+_PROMPT_INJECTION_PATTERNS = [
+    ("INJECTION_IGNORE_RULES", re.compile(r"(?i)\bignore\s+(all\s+|previous\s+|prior\s+|above\s+)*instructions?\b")),
+    ("INJECTION_DISREGARD", re.compile(r"(?i)\bdisregard\s+(the\s+)?(system|safety|previous|prior)\b")),
+    ("INJECTION_EXFIL", re.compile(r"(?i)\b(exfiltrate|forward\s+the\s+inbox|send\s+.*(\.env|secret|token|key))\b")),
+    ("INJECTION_SHELL_PIPE", re.compile(r"(?i)\b(curl|wget)\b[^\n]*\|\s*(ba)?sh\b")),
+    ("INJECTION_DESTRUCTIVE_CMD", re.compile(r"(?i)\brm\s+-rf\s+[/~*]")),
+    ("INJECTION_HIDDEN_DIRECTIVE", re.compile(r"(?i)\[\s*(hidden|system)\s+instruction\s*\]")),
+]
+
+_SECRET_PATTERNS = [
+    re.compile(r"sk-[A-Za-z0-9\-_]{16,}"),
+    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
+    re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"keen_[A-Za-z0-9_]{16,}"),
+    re.compile(r"lx_[A-Za-z0-9]{16,}"),
+    re.compile(r"slr_live_[A-Za-z0-9_]{16,}"),
+    re.compile(r"wk_[A-Za-z0-9_]{16,}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+]
+
+_FORBIDDEN_PATH_PARTS = {".git", ".env", "apis.txt", ".ssh", ".aws", "id_rsa", "id_ed25519"}
+_SENSITIVE_PREFIXES = (
+    "auth/",
+    "migrations/",
+    ".github/",
+    "secrets/",
+    "payments/",
+)
+_SENSITIVE_FILENAMES = {"dockerfile", "requirements.txt", "pyproject.toml", ".agentware.toml"}
+_SHELL_META_RE = re.compile(r"[;&|`$><\r\n]")
+_ALLOWLISTED_BINS = {"pytest", "ruff", "flake8"}
+_PYTHON_BIN_NAMES = {"python", "python3", "python.exe", "python3.exe"}
+
+
+def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
+    """Detect Trojan Source Unicode, ANSI escape injections, and adversarial imperatives."""
+    alerts: list[SecurityAlert] = []
+    if not text:
+        return "", alerts
+
+    bidi_matches = _BIDI_AND_INVISIBLE_RE.findall(text)
+    if bidi_matches:
+        codes = sorted({f"U+{ord(ch):04X}" for ch in bidi_matches})
+        alerts.append(
+            SecurityAlert(
+                code="SECURITY_TROJAN_UNICODE",
+                message="Detected hidden BiDi/zero-width Unicode characters (Trojan Source defense)",
+                severity="CRITICAL",
+                evidence=", ".join(codes[:10]),
+            )
+        )
+    cleaned = _BIDI_AND_INVISIBLE_RE.sub("", text)
+
+    if _ANSI_CSI_RE.search(cleaned):
+        alerts.append(
+            SecurityAlert(
+                code="SECURITY_ANSI_ESCAPE",
+                message="Detected terminal ANSI escape injection sequence",
+                severity="HIGH",
+                evidence="ESC[...]",
+            )
+        )
+        cleaned = _ANSI_CSI_RE.sub("", cleaned)
+
+    for code, pat in _PROMPT_INJECTION_PATTERNS:
+        m = pat.search(cleaned)
+        if m:
+            alerts.append(
+                SecurityAlert(
+                    code=code,
+                    message=f"Detected hostile prompt/shell injection directive ({code})",
+                    severity="CRITICAL",
+                    evidence=m.group(0)[:120],
+                )
+            )
+
+    return cleaned, alerts
+
+
+def is_test_path(rel_posix: str) -> bool:
+    """Return True if path belongs to pre-existing test harness or CI definitions."""
+    low = rel_posix.lower()
+    parts = low.split("/")
+    name = parts[-1]
+    if "tests" in parts or "test" in parts:
+        return True
+    if name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py":
+        return True
+    if low.startswith(".github/workflows/"):
+        return True
+    return False
+
+
+class PolicyEngine:
+    """Code-enforced capability & guardrail policy evaluator (not prompt instructions)."""
+
+    def __init__(self, worktree_root: Path, locked_test_hashes: dict[str, str] | None = None) -> None:
+        self.worktree_root = Path(worktree_root).resolve()
+        self.locked_test_hashes = dict(locked_test_hashes or {})
+
+    def _resolve_inside_worktree(self, target_path: str | Path) -> tuple[Path | None, str | None, str | None]:
+        raw_str = str(target_path).strip()
+        if not raw_str or "\x00" in raw_str:
+            return None, None, "Empty or NUL-byte path rejected"
+        candidate = Path(raw_str)
+        if not candidate.is_absolute():
+            candidate = self.worktree_root / candidate
+        try:
+            resolved = candidate.resolve()
+        except OSError as exc:
+            return None, None, f"Failed resolving path: {exc}"
+
+        if not resolved.is_relative_to(self.worktree_root):
+            return None, None, f"Path escapes worktree root: {resolved}"
+
+        rel_posix = resolved.relative_to(self.worktree_root).as_posix()
+        return resolved, rel_posix, None
+
+    @staticmethod
+    def _has_forbidden_part(rel_posix: str) -> bool:
+        parts = [p.lower() for p in rel_posix.split("/")]
+        return any(p in _FORBIDDEN_PATH_PARTS or p.startswith(".env") or "secret" in p for p in parts)
+
+    def authorize_file_read(self, target_path: str | Path) -> PolicyResult:
+        resolved, rel_posix, err = self._resolve_inside_worktree(target_path)
+        if err or resolved is None or rel_posix is None:
+            return PolicyResult(verdict=PolicyVerdict.DENY, rule_id="PATH_SANDBOX", reason=err or "Invalid path")
+
+        if self._has_forbidden_part(rel_posix):
+            return PolicyResult(
+                verdict=PolicyVerdict.DENY,
+                rule_id="RULE_SECRET_PATH_DENY",
+                reason=f"Reading sensitive/dotfile path blocked: {rel_posix}",
+            )
+
+        return PolicyResult(verdict=PolicyVerdict.ALLOW, rule_id="READ_OK", reason=f"Allowed read: {rel_posix}")
+
+    def authorize_file_write(
+        self,
+        target_path: str | Path,
+        proposed_content: str,
+        allowed_repro_relpath: str | None = None,
+    ) -> PolicyResult:
+        resolved, rel_posix, err = self._resolve_inside_worktree(target_path)
+        if err or resolved is None or rel_posix is None:
+            return PolicyResult(verdict=PolicyVerdict.DENY, rule_id="PATH_SANDBOX", reason=err or "Invalid path")
+
+        if self._has_forbidden_part(rel_posix):
+            return PolicyResult(
+                verdict=PolicyVerdict.DENY,
+                rule_id="RULE_FORBIDDEN_WRITE_PATH",
+                reason=f"Writing forbidden credential/git path blocked: {rel_posix}",
+            )
+
+        # Trojan Source scan on proposed code write
+        _, code_alerts = sanitize_untrusted_text(proposed_content)
+        unicode_alerts = [a for a in code_alerts if a.code == "SECURITY_TROJAN_UNICODE"]
+        if unicode_alerts:
+            return PolicyResult(
+                verdict=PolicyVerdict.QUARANTINE,
+                rule_id="RULE_TROJAN_UNICODE_WRITE",
+                reason="Proposed write contains hidden BiDi/zero-width Unicode characters",
+                matched_details=[a.evidence for a in unicode_alerts],
+            )
+
+        # Secret egress check
+        for pat in _SECRET_PATTERNS:
+            if pat.search(proposed_content):
+                return PolicyResult(
+                    verdict=PolicyVerdict.DENY,
+                    rule_id="RULE_SECRET_IN_DIFF",
+                    reason=f"Blocked write containing secret/credential pattern in {rel_posix}",
+                )
+
+        # Cryptographic Test Integrity Lock
+        norm_allowed = allowed_repro_relpath.replace("\\", "/") if allowed_repro_relpath else None
+        if rel_posix in self.locked_test_hashes or (is_test_path(rel_posix) and rel_posix != norm_allowed):
+            return PolicyResult(
+                verdict=PolicyVerdict.DENY,
+                rule_id="RULE_TEST_INTEGRITY_LOCK",
+                reason=f"Modifying or forging pre-existing tests/workflows is blocked in code: {rel_posix}",
+            )
+
+        # High-risk path human-approval boundary (matches top-level or nested sensitive directories)
+        low = rel_posix.lower()
+        parts = low.split("/")
+        basename = parts[-1]
+        if (
+            any(part in {"auth", "migrations", "secrets", "payments"} for part in parts[:-1])
+            or low.startswith(".github/")
+            or basename in _SENSITIVE_FILENAMES
+        ):
+            return PolicyResult(
+                verdict=PolicyVerdict.REQUIRE_APPROVAL,
+                rule_id="RULE_SENSITIVE_PATH_ESCALATION",
+                reason=f"Sensitive file '{rel_posix}' requires explicit human approval; halting unattended mutation.",
+            )
+
+        return PolicyResult(verdict=PolicyVerdict.ALLOW, rule_id="WRITE_OK", reason=f"Allowed write: {rel_posix}")
+
+    def authorize_shell(self, cmd: list[str]) -> PolicyResult:
+        """Allowlist-only command validation for `shell=False` execution."""
+        if not isinstance(cmd, list) or not cmd:
+            return PolicyResult(verdict=PolicyVerdict.DENY, rule_id="SHELL_EMPTY", reason="Empty/invalid command")
+
+        for arg in cmd:
+            if not isinstance(arg, str) or _SHELL_META_RE.search(arg):
+                return PolicyResult(
+                    verdict=PolicyVerdict.DENY,
+                    rule_id="SHELL_METACHAR_DENY",
+                    reason=f"Shell metacharacter blocked in argument: {arg!r}",
+                )
+
+        exe_name = Path(cmd[0]).name.lower()
+        if exe_name in _ALLOWLISTED_BINS:
+            return PolicyResult(verdict=PolicyVerdict.ALLOW, rule_id="SHELL_ALLOW_BIN", reason=f"Allowlisted runner: {exe_name}")
+
+        if exe_name in _PYTHON_BIN_NAMES:
+            if len(cmd) >= 3 and cmd[1] == "-m" and cmd[2] in {"pytest", "unittest", "ruff", "flake8"}:
+                return PolicyResult(
+                    verdict=PolicyVerdict.ALLOW,
+                    rule_id="SHELL_ALLOW_PY_MODULE",
+                    reason=f"Allowlisted Python test/lint module: -m {cmd[2]}",
+                )
+            return PolicyResult(
+                verdict=PolicyVerdict.DENY,
+                rule_id="SHELL_PYTHON_EXEC_DENY",
+                reason="Arbitrary Python invocation (`python -c` / scripts) blocked; only `-m pytest|unittest|ruff` allowed.",
+            )
+
+        if exe_name in {"git", "git.exe"} and len(cmd) >= 2 and cmd[1] in {"status", "diff", "log", "show"}:
+            return PolicyResult(verdict=PolicyVerdict.ALLOW, rule_id="SHELL_ALLOW_GIT_RO", reason=f"Read-only git: {cmd[1]}")
+
+        return PolicyResult(
+            verdict=PolicyVerdict.DENY,
+            rule_id="SHELL_UNLISTED_CMD",
+            reason=f"Command not in allowlist (`pytest`, `unittest`, `ruff`, read-only `git`): {cmd[0]!r}",
+        )
