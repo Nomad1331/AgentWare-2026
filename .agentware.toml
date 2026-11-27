@@ -1,0 +1,6 @@
+[agentware]
+name = "Atropos"
+track = "Developer Workflow"
+repository = "https://github.com/Nomad1331/AgentWare-2026"
+license = "MIT"
+pitch = "Unturnable Developer Workflow agent that triages failing PRs inside an isolated git-worktree forge with CaMeL taint control, AST anti-tamper test locks, Google SIM memory, and a kernel-level kill switch."

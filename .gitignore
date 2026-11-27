@@ -1,0 +1,23 @@
+# Secrets (NEVER commit real keys - disqualifies submission)
+.env
+.env.*
+!.env.example
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Atropos runtime ephemeral worktrees & kill sentinel
+.atropos/worktrees/
+.atropos.kill
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+scratch/
