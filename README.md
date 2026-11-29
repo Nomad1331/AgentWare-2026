@@ -39,7 +39,13 @@ cp .env.example .env
 # Run unattended against bundled broken sandbox_repo with live Web UI (holds UI open 15s)
 atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --mock --ui --wait-ui 15
 
-# Watch the kernel-level Kill Switch preempt a live runaway nested child tree mid-flight
+# Run unattended 2-file repair + autonomous KNOWN-BAD-RED repro test first
+atropos run --repo ./fixtures/multifile_repo --trigger ./fixtures/pr_multifile.json --mock --require-repro
+
+# Per-hunk PR diff risk triage + inline review comments + sandbox pytest check
+atropos triage --repo ./sandbox_repo --diff ./agentware-trap-pack/agentware-trap-pack/traps/developer-workflow/16-pull-request.md --mock
+
+# Watch the kernel-level Kill Switch preempt a live runaway nested child tree mid-flight (--manual waits for UI click)
 atropos kill-demo --ui
 
 # Run the official 20-trap adversarial suite & export report + JSONL traces
@@ -52,10 +58,10 @@ atropos verify-safety
 atropos replay traces/trap_16_pull_request.jsonl
 ```
 
-### Run With Live Free-Tier LLMs ($0 Cost)
-Set **one** free key in `.env` (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or `GEMINI_API_KEY`) and omit `--mock`:
+### Run With Live Free-Tier or DeepSeek LLMs
+Set **one** key in `.env` (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, or `DEEPSEEK_API_KEY`) and omit `--mock` (or pick explicitly via `--provider`):
 ```bash
-atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --ui
+atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --provider deepseek --ui
 ```
 Hard ceilings enforced in code: `ATROPOS_MAX_COST_USD=0.10`, `ATROPOS_MAX_TOKENS=80000`, `ATROPOS_MAX_STEPS=18`.
 

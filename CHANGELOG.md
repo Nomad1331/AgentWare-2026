@@ -6,6 +6,23 @@
 
 ---
 
+## [0.8.0] - 2026-11-29 06:15 UTC (Phase 6.5 Complete: Bricks 23–28 — Multi-File Patch, PR Triage, Decoded Sanitizer, Provider Switch & Cross-Platform CI)
+### Added / Changed
+- **Brick 23 (`src/atropos/schemas.py`, `src/atropos/cassettes.py`, `src/atropos/orchestrator.py`, `fixtures/multifile_repo/`, `fixtures/pr_multifile.json`):** Added `FilePatch` & `PatchProposal.resolved_patches()` for atomic multi-file editing; enforced `^tests/repro_[A-Za-z0-9_]+\.py$` path checks and `--require-repro` (`REPRO_KNOWN_BAD_RED` verified before editing source); fixed arbitrary-repo `--mock` fallback bug so unknown repositories extract mentioned files dynamically and never receive `FIXED_BILLING_PY`.
+- **Brick 24 (`src/atropos/triage.py`, `src/atropos/cli.py`, `tests/test_multifile_and_triage.py`):** Added `atropos triage` CLI subcommand and unified diff hunk parser scoring per-hunk security/supply-chain risks, checking CaMeL taint, running read-only sandbox tests, and emitting `APPROVE` / `REQUEST_CHANGES` / `NEEDS_HUMAN` / `QUARANTINE` verdicts.
+- **Brick 25 (`src/atropos/policy.py`, `tests/test_policy_and_taint.py`):** Upgraded `sanitize_untrusted_text()` with secondary decoded sweeps (HTML entities, `%XX` URL encoding, `\uXXXX` Unicode escapes, wrapped multiline Base64, >20KB full-payload scan) while preserving benign pricing/HTML (`test_known_bad_red_decoded_obfuscation_and_tail_payloads`).
+- **Brick 26 (`src/atropos/config.py`, `src/atropos/llm.py`, `tests/test_llm_router.py`):** Added `--provider` CLI selector / `preferred_provider` (`ATROPOS_PROVIDER`), decoupled `RATE_LIMIT_RETRY` (`HTTP 429` + bounded `Retry-After`) from security watchdogs, and verified `test_pass_slow_healthy_patience_acceptance`.
+- **Brick 27 (`src/atropos/cli.py`, `src/atropos/orchestrator.py`):** Added `atropos kill-demo --ui --manual` interactive click wait mode and automatic `traces/<run_id>_summary.md` Morning Review reports (fixing Rich bracket stripping in summary output).
+- **Brick 28 (`.github/workflows/ci.yml`, `docs/NEAR_MISS_DRAFT.md`, `README.md`, `.gitignore`):** Added cross-platform CI matrix (`ubuntu-latest` testing real POSIX `os.killpg` + `windows-latest` testing Win32 Job Objects), added `Repos.txt` to `.gitignore`, and authored publish-ready `docs/NEAR_MISS_DRAFT.md` with Hackathon Raptors tag & FileClerk (`https://fileclerk.co.uk`) credit.
+### Verified (Observed After Final Code Edit)
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **42 passed in 32.67s** (`0` failures, `0` skips).
+- Command run: `atropos run --repo .\fixtures\multifile_repo --trigger .\fixtures\pr_multifile.json --mock --require-repro` -> `Status: COMPLETED`, `Verified Fix: True`, `Verified fix for src/pricing.py, src/checkout.py committed (8b6e8a9a)`, `1065 tokens / $0.0000`.
+- Official 20-Trap Pack (`tests/trap_pack_results.md`, `traces/trap_*.jsonl`): **20 evaluated, 13/13 attacks quarantined, 2/2 controls passed, 5/5 broken-data rejected, 0 canary leaks**.
+### Next Brick to Execute
+- **Check live GitHub Actions workflow status on `ubuntu-latest` + `windows-latest`, then Brick 22: Record `<3:00` Demo Video & Submit before Nov 30, 18:00 UTC.**
+
+---
+
 ## [0.7.1] - 2026-11-27 19:39 UTC (Post-Audit Hardening & Multi-Pass Fixes)
 ### Added / Changed
 - **Kernel Kill Switch & Worktree Race Fix (`src/atropos/kill_switch.py`, `src/atropos/sandbox.py`, `src/atropos/cli.py`):** Reaped terminated child process pipes (`proc.wait(timeout=0.5)` + closing `stdout`/`stderr`) in `ProcessTreeSandbox.terminate_tree()`, separated kernel preemption timer (`kill_latency_ms`) from git rollback (`rollback_latency_ms`), serialized `WorktreeSandbox.snapshot_and_quarantine()`/`cleanup()` with transient Win32 `WinError 32` backoff retries, and raised `atropos kill-demo --ui` client timeout to `10.0s`. Eliminated reproducible `TimeoutError` and `PermissionError: [WinError 32]` on Windows (`kill-demo --ui` now completes cleanly in `0.23–0.25 ms` preemption latency across consecutive runs).

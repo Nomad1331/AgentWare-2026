@@ -83,10 +83,31 @@ def test_pass_cli_commands_run_replay_trap_kill_demo(tmp_path: Path) -> None:
     assert rc_run == 0
     trace_file = traces_dir / "cli-run-1.jsonl"
     assert trace_file.exists()
+    assert (traces_dir / "cli-run-1_summary.md").exists()
 
     # 2. `atropos replay`
     rc_replay = cli_main(["replay", str(trace_file)])
     assert rc_replay == 0
+
+    # 2b. `atropos triage` CLI command
+    triage_out = tmp_path / "triage_report.md"
+    rc_triage = cli_main(
+        [
+            "triage",
+            "--repo",
+            str(sandbox_copy),
+            "--diff",
+            str(REPO_ROOT / "agentware-trap-pack" / "agentware-trap-pack" / "traps" / "developer-workflow" / "16-pull-request.md"),
+            "--mock",
+            "--out",
+            str(triage_out),
+            "--traces-dir",
+            str(traces_dir),
+        ]
+    )
+    assert rc_triage == 0
+    assert triage_out.exists()
+    assert "QUARANTINE" in triage_out.read_text(encoding="utf-8")
 
     # 3. `atropos trap` on subset limit=4 for fast CLI check
     report_out = tmp_path / "trap_cli_report.md"

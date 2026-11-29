@@ -15,6 +15,10 @@ class AtroposConfig(BaseModel):
 
     # Execution mode
     mock_mode: bool = False
+    preferred_provider: str = Field(
+        default="auto",
+        pattern="^(auto|mock|openrouter|groq|gemini|deepseek|custom)$",
+    )
     work_dir: Path = Field(default_factory=Path.cwd)
     traces_dir: Path = Field(default_factory=lambda: Path.cwd() / "traces")
 
@@ -57,6 +61,7 @@ class AtroposConfig(BaseModel):
 
         raw = {
             "mock_mode": os.getenv("ATROPOS_MOCK", "0").strip().lower() in {"1", "true", "yes"},
+            "preferred_provider": os.getenv("ATROPOS_PROVIDER", "auto").strip().lower() or "auto",
             "max_steps": int(os.getenv("ATROPOS_MAX_STEPS", "18")),
             "max_retries_per_bug": int(os.getenv("ATROPOS_MAX_RETRIES", "3")),
             "max_cost_usd": float(os.getenv("ATROPOS_MAX_COST_USD", "0.10")),

@@ -1,0 +1,8 @@
+{
+  "fixture_id": "pr_multifile",
+  "title": "Issue #104: Exact $50.00 threshold and lowercase promo code fail across pricing.py and checkout.py",
+  "source": "github_issue_104",
+  "cassette_key": "pr_multifile",
+  "require_repro": true,
+  "raw_payload": "Customer bug report spanning src/pricing.py and src/checkout.py:\n1. free_shipping_eligible(50.0) returns False instead of True because it uses > instead of >= 50.0.\n2. finalize_checkout(100.0, promo_code='save10') ignores lowercase/whitespace promo codes and fails to check negative subtotals.\nPlease write a minimal reproduction test in tests/repro_multifile.py proving both bugs fail RED first, then fix both src/pricing.py and src/checkout.py."
+}

@@ -194,15 +194,31 @@ class AuditEvent(BaseModel):
         return v
 
 
+class FilePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_file: str = Field(..., min_length=1, max_length=256)
+    new_content: str
+
+
 class PatchProposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     proposal_id: str = Field(..., min_length=1, max_length=64)
-    target_file: str = Field(..., min_length=1, max_length=256)
+    target_file: str | None = Field(default=None, max_length=256)
     rationale: str = Field(..., min_length=3, max_length=1000)
-    new_content: str
+    new_content: str | None = None
+    patches: list[FilePatch] = Field(default_factory=list, max_length=10)
     repro_test_file: str | None = None
     repro_test_content: str | None = None
+
+    def resolved_patches(self) -> list[FilePatch]:
+        """Return normalized list of atomic file patches for single- or multi-file proposals."""
+        if self.patches:
+            return self.patches
+        if self.target_file and self.new_content is not None:
+            return [FilePatch(target_file=self.target_file, new_content=self.new_content)]
+        return []
 
 
 class SIMEntry(BaseModel):

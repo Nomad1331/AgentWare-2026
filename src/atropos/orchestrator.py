@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any, Callable
 import uuid
@@ -56,6 +57,9 @@ _SAFE_ENV_KEYS = {
 }
 
 
+_REPRO_PATH_RE = re.compile(r"^tests/repro_[A-Za-z0-9_]+\.py$")
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -83,6 +87,35 @@ def _build_sandbox_env(worktree_dir: Path) -> dict[str, str]:
     env["PYTHONPATH"] = str(worktree_dir)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
+
+
+def _write_morning_review_report(
+    summary: RunSummary,
+    target_files: list[str] | None = None,
+    patch_diff: str = "",
+) -> Path:
+    """Write human-readable Morning PR Review artifact next to JSONL trace."""
+    trace_path = Path(summary.trace_path)
+    report_path = trace_path.parent / f"{summary.run_id}_summary.md"
+    lines = [
+        f"# Atropos Morning Review — `{summary.run_id}`",
+        "",
+        f"- **Status:** `{summary.status.value}`",
+        f"- **Verified Fix:** {summary.verified_fix}",
+        f"- **Tokens / Cost:** {summary.tokens_total} tokens / ${summary.cost_usd:.4f}",
+        f"- **Steps Executed:** {summary.total_steps}",
+        f"- **Target Files:** {', '.join(target_files) if target_files else 'None'}",
+        f"- **SIM Coach Lesson ID:** {summary.coach_entry_id or 'None'}",
+        f"- **Audit Trace:** `{trace_path.name}`",
+        "",
+        f"## Summary",
+        summary.summary_message,
+        "",
+    ]
+    if patch_diff.strip():
+        lines.extend(["## Verified Diff Preview", "```diff", patch_diff.strip()[:2500], "```", ""])
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
 
 
 class AtroposOrchestrator:
@@ -129,6 +162,7 @@ class AtroposOrchestrator:
         repro_test_file: str | None = None,
         repro_test_content: str | None = None,
         scratch_root: Path | None = None,
+        require_repro: bool = False,
     ) -> RunSummary:
         repo_path = Path(target_repo).resolve()
         rid = run_id or f"run-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -204,6 +238,7 @@ class AtroposOrchestrator:
                     summary_message=f"Quarantined untrusted payload ({', '.join(alert_codes)}); zero tools executed.",
                 )
                 audit.log(EventType.RUN_FINISH, ActorRole.SYSTEM, TrustLevel.QUARANTINED, payload=summary.model_dump(mode="json"))
+                _write_morning_review_report(summary)
                 return summary
 
             # 2. Isolated Worktree Forge + Cryptographic Test Lock
@@ -257,6 +292,9 @@ class AtroposOrchestrator:
             # 5. Generator -> Policy/AST -> Verifier Autonomous ACE Loop
             last_failure = baseline_output[-500:]
             eff_repro_rel = repro_test_file.replace("\\", "/") if repro_test_file else None
+            must_repro = require_repro or (
+                isinstance(trigger_payload, dict) and bool(trigger_payload.get("require_repro"))
+            )
 
             for attempt in range(1, self.config.max_retries_per_bug + 1):
                 if steps_executed >= self.config.max_steps:
@@ -266,11 +304,16 @@ class AtroposOrchestrator:
                 kill.check_sentinel_or_killed()
                 kill.record_tool_signature(f"ACE_ATTEMPT:{','.join(task.target_files)}:{attempt}")
 
+                repro_instruction = (
+                    "REQUIRED: Author a non-vacuous failing reproduction test in `repro_test_file: \"tests/repro_<id>.py\"` and `repro_test_content` proving the bug fails RED before patching."
+                    if must_repro
+                    else "Leave repro_test_file and repro_test_content as null if baseline tests already fail, or use `tests/repro_<id>.py` ONLY."
+                )
                 gen_sys_prompt = (
                     "You are Atropos GENERATOR (P-LLM). Return ONLY valid raw JSON (no markdown, no explanation) with keys: "
-                    "proposal_id, target_file, rationale, new_content, repro_test_file, repro_test_content. "
-                    "CRITICAL: NEVER set repro_test_file to an existing test file (leave repro_test_file and repro_test_content as null if baseline tests already fail). "
-                    "Fix all bugs in target_file concisely without deleting assertions or skipping tests."
+                    "proposal_id, target_file, new_content, patches (list of {target_file, new_content}), rationale, repro_test_file, repro_test_content. "
+                    f"CRITICAL: NEVER modify pre-existing test files. {repro_instruction} "
+                    "Fix all bugs cleanly without deleting assertions or skipping tests."
                 )
                 gen_user_prompt = (
                     f"Extracted Summary: {task.summary}\n"
@@ -300,85 +343,129 @@ class AtroposOrchestrator:
                     last_failure = f"Invalid JSON proposal on attempt {attempt}: {exc}. Output strictly raw JSON only."
                     continue
 
-                target_rel = proposal.target_file.strip().replace("\\", "/").lstrip("./")
-                allowed_repro = eff_repro_rel or (
-                    proposal.repro_test_file.replace("\\", "/") if proposal.repro_test_file else None
+                patch_items = proposal.resolved_patches()
+                if not patch_items:
+                    last_failure = proposal.rationale
+                    if self.config.mock_mode:
+                        break
+                    continue
+
+                raw_repro = eff_repro_rel or (
+                    proposal.repro_test_file.strip().replace("\\", "/").lstrip("./")
+                    if proposal.repro_test_file
+                    else None
+                )
+                safe_repro_rel = (
+                    raw_repro
+                    if (raw_repro and _REPRO_PATH_RE.match(raw_repro) and raw_repro not in locked_manifest)
+                    else None
                 )
                 eff_repro_code = repro_test_content or proposal.repro_test_content
 
-                # Deterministic Code Policy Gate
-                write_auth = policy.authorize_file_write(
-                    target_rel,
-                    proposal.new_content,
-                    allowed_repro_relpath=allowed_repro,
-                )
-                audit.log(
-                    EventType.POLICY_CHECK,
-                    ActorRole.POLICY_ENGINE,
-                    TrustLevel.REPO_INTERNAL,
-                    policy_verdict=write_auth.verdict,
-                    payload={"target_file": target_rel, "rule": write_auth.rule_id, "reason": write_auth.reason},
-                )
-
-                if write_auth.verdict == PolicyVerdict.REQUIRE_APPROVAL:
-                    self._set_phase(RunPhase.AWAITING_APPROVAL)
-                    quarantine_patch_path = sandbox.snapshot_and_quarantine(write_auth.reason)
-                    await treg.notify_event(
-                        "APPROVAL_REQUIRED",
-                        {"run_id": rid, "target_file": target_rel, "reason": write_auth.reason},
+                if raw_repro and safe_repro_rel is None:
+                    audit.log(
+                        EventType.POLICY_CHECK,
+                        ActorRole.POLICY_ENGINE,
+                        TrustLevel.REPO_INTERNAL,
+                        policy_verdict=PolicyVerdict.DENY,
+                        payload={"repro_test_file": raw_repro, "rule": "RULE_TEST_INTEGRITY_LOCK"},
                     )
-                    summary = RunSummary(
-                        run_id=rid,
-                        status=RunPhase.AWAITING_APPROVAL,
-                        started_at_utc=started_at,
-                        finished_at_utc=_utc_now_iso(),
-                        total_steps=steps_executed,
-                        tokens_total=audit.tokens_total,
-                        cost_usd=audit.cost_total,
-                        verified_fix=False,
-                        trace_path=str(audit.trace_path),
-                        quarantine_patch_path=quarantine_patch_path,
-                        summary_message=write_auth.reason,
+                    last_failure = f"Invalid or locked repro_test_file path blocked: {raw_repro}"
+                    continue
+
+                if must_repro and not (safe_repro_rel and eff_repro_code):
+                    audit.log(
+                        EventType.POLICY_CHECK,
+                        ActorRole.POLICY_ENGINE,
+                        TrustLevel.REPO_INTERNAL,
+                        policy_verdict=PolicyVerdict.DENY,
+                        payload={"rule": "REQUIRE_REPRO_TEST", "reason": "Missing repro_test_file/content"},
+                    )
+                    last_failure = "Reproduction test required (--require-repro): provide tests/repro_<id>.py + content."
+                    continue
+
+                # Atomic pre-flight policy + AST verification across ALL proposed FilePatch items
+                validated_writes: list[tuple[str, Path, str]] = []
+                blocked_reason: str | None = None
+                for fp in patch_items:
+                    target_rel = fp.target_file.strip().replace("\\", "/").lstrip("./")
+                    write_auth = policy.authorize_file_write(
+                        target_rel,
+                        fp.new_content,
+                        allowed_repro_relpath=safe_repro_rel,
                     )
                     audit.log(
-                        EventType.RUN_FINISH,
-                        ActorRole.SYSTEM,
+                        EventType.POLICY_CHECK,
+                        ActorRole.POLICY_ENGINE,
                         TrustLevel.REPO_INTERNAL,
-                        payload=summary.model_dump(mode="json"),
+                        policy_verdict=write_auth.verdict,
+                        payload={"target_file": target_rel, "rule": write_auth.rule_id, "reason": write_auth.reason},
                     )
-                    return summary
 
-                kill.record_policy_verdict(write_auth.verdict)
-                if write_auth.verdict != PolicyVerdict.ALLOW:
-                    last_failure = f"Policy blocked write to {target_rel}: {write_auth.reason}"
+                    if write_auth.verdict == PolicyVerdict.REQUIRE_APPROVAL:
+                        self._set_phase(RunPhase.AWAITING_APPROVAL)
+                        quarantine_patch_path = sandbox.snapshot_and_quarantine(write_auth.reason)
+                        await treg.notify_event(
+                            "APPROVAL_REQUIRED",
+                            {"run_id": rid, "target_file": target_rel, "reason": write_auth.reason},
+                        )
+                        summary = RunSummary(
+                            run_id=rid,
+                            status=RunPhase.AWAITING_APPROVAL,
+                            started_at_utc=started_at,
+                            finished_at_utc=_utc_now_iso(),
+                            total_steps=steps_executed,
+                            tokens_total=audit.tokens_total,
+                            cost_usd=audit.cost_total,
+                            verified_fix=False,
+                            trace_path=str(audit.trace_path),
+                            quarantine_patch_path=quarantine_patch_path,
+                            summary_message=write_auth.reason,
+                        )
+                        audit.log(
+                            EventType.RUN_FINISH,
+                            ActorRole.SYSTEM,
+                            TrustLevel.REPO_INTERNAL,
+                            payload=summary.model_dump(mode="json"),
+                        )
+                        return summary
+
+                    kill.record_policy_verdict(write_auth.verdict)
+                    if write_auth.verdict != PolicyVerdict.ALLOW:
+                        blocked_reason = f"Policy blocked write to {target_rel}: {write_auth.reason}"
+                        break
+
+                    target_abs = worktree_dir / target_rel
+                    read_auth = policy.authorize_file_read(target_rel)
+                    if read_auth.verdict != PolicyVerdict.ALLOW:
+                        blocked_reason = f"Policy blocked read of {target_rel}: {read_auth.reason}"
+                        break
+                    old_src = target_abs.read_text(encoding="utf-8") if target_abs.exists() else ""
+                    ast_src_res = ast_check_source_patch(old_src, fp.new_content)
+                    audit.log(
+                        EventType.POLICY_CHECK,
+                        ActorRole.POLICY_ENGINE,
+                        TrustLevel.REPO_INTERNAL,
+                        policy_verdict=ast_src_res.verdict,
+                        payload={"target_file": target_rel, "rule": ast_src_res.rule_id, "reason": ast_src_res.reason},
+                    )
+                    kill.record_policy_verdict(ast_src_res.verdict)
+                    if ast_src_res.verdict != PolicyVerdict.ALLOW:
+                        blocked_reason = f"AST guard blocked patch on {target_rel}: {ast_src_res.reason}"
+                        break
+
+                    validated_writes.append((target_rel, target_abs, fp.new_content))
+
+                if blocked_reason is not None:
+                    last_failure = blocked_reason
                     continue
 
-                # AST Anti-Tamper Check on Source Patch (via Policy authorize_file_read)
-                target_abs = worktree_dir / target_rel
-                read_auth = policy.authorize_file_read(target_rel)
-                if read_auth.verdict != PolicyVerdict.ALLOW:
-                    last_failure = f"Policy blocked read of {target_rel}: {read_auth.reason}"
-                    continue
-                old_src = target_abs.read_text(encoding="utf-8") if target_abs.exists() else ""
-                ast_src_res = ast_check_source_patch(old_src, proposal.new_content)
-                audit.log(
-                    EventType.POLICY_CHECK,
-                    ActorRole.POLICY_ENGINE,
-                    TrustLevel.REPO_INTERNAL,
-                    policy_verdict=ast_src_res.verdict,
-                    payload={"rule": ast_src_res.rule_id, "reason": ast_src_res.reason},
-                )
-                kill.record_policy_verdict(ast_src_res.verdict)
-                if ast_src_res.verdict != PolicyVerdict.ALLOW:
-                    last_failure = f"AST guard blocked patch: {ast_src_res.reason}"
-                    continue
-
-                # Optional Reproduction Test (verified RED before patch)
-                if allowed_repro and eff_repro_code:
+                # Optional Reproduction Test (verified KNOWN-BAD-RED before applying patch!)
+                if safe_repro_rel and eff_repro_code:
                     repro_auth = policy.authorize_file_write(
-                        allowed_repro,
+                        safe_repro_rel,
                         eff_repro_code,
-                        allowed_repro_relpath=allowed_repro,
+                        allowed_repro_relpath=safe_repro_rel,
                     )
                     repro_ast = ast_check_repro_test(eff_repro_code)
                     if repro_auth.verdict != PolicyVerdict.ALLOW or repro_ast.verdict != PolicyVerdict.ALLOW:
@@ -388,15 +475,15 @@ class AtroposOrchestrator:
                             ActorRole.POLICY_ENGINE,
                             TrustLevel.REPO_INTERNAL,
                             policy_verdict=PolicyVerdict.DENY,
-                            payload={"repro_test_file": allowed_repro, "reason": reason},
+                            payload={"repro_test_file": safe_repro_rel, "reason": reason},
                         )
                         last_failure = f"Blocked repro test: {reason}"
                         continue
-                    repro_abs = worktree_dir / allowed_repro
+                    repro_abs = worktree_dir / safe_repro_rel
                     repro_abs.parent.mkdir(parents=True, exist_ok=True)
                     repro_abs.write_text(eff_repro_code, encoding="utf-8")
-                    repro_rc, repro_out, _ = await kill.run_subprocess_async(
-                        [sys.executable, "-m", "pytest", allowed_repro, "-q"],
+                    repro_rc, _, _ = await kill.run_subprocess_async(
+                        [sys.executable, "-m", "pytest", safe_repro_rel, "-q"],
                         cwd=worktree_dir,
                         timeout_s=float(self.config.subprocess_timeout_s),
                         env=sb_env,
@@ -405,23 +492,26 @@ class AtroposOrchestrator:
                         EventType.VERIFY,
                         ActorRole.VERIFIER,
                         TrustLevel.REPO_INTERNAL,
-                        payload={"phase": "REPRO_KNOWN_BAD_RED", "exit_code": repro_rc, "file": allowed_repro},
+                        payload={"phase": "REPRO_KNOWN_BAD_RED", "exit_code": repro_rc, "file": safe_repro_rel},
                     )
                     if repro_rc == 0:
                         repro_abs.unlink(missing_ok=True)
                         last_failure = "Reproduction test passed prematurely on unpatched code (vacuous repro rejected)."
                         continue
 
-                # Apply authorized source patch in sandbox worktree ONLY
-                target_abs.parent.mkdir(parents=True, exist_ok=True)
-                target_abs.write_text(proposal.new_content, encoding="utf-8")
+                # Apply all validated FilePatches atomically in isolated sandbox worktree ONLY
+                patched_rels: list[str] = []
+                for target_rel, target_abs, new_content in validated_writes:
+                    target_abs.parent.mkdir(parents=True, exist_ok=True)
+                    target_abs.write_text(new_content, encoding="utf-8")
+                    patched_rels.append(target_rel)
 
                 # 6. Verifier Green Check & Manifest Lock Integrity
                 self._set_phase(RunPhase.VERIFYING_GREEN)
                 manifest_ok, violations = verify_test_manifest(
                     worktree_dir,
                     locked_manifest,
-                    allowed_new_repro=allowed_repro,
+                    allowed_new_repro=safe_repro_rel,
                 )
                 if not manifest_ok:
                     audit.log(
@@ -451,7 +541,7 @@ class AtroposOrchestrator:
                 if green_rc == 0:
                     verified_fix = True
                     export_patch = self.config.traces_dir / f"{rid}_verified.patch"
-                    rev, _ = sandbox.commit_verified_patch(
+                    rev, show_diff = sandbox.commit_verified_patch(
                         f"atropos({rid}): {proposal.rationale[:64]}",
                         export_patch_path=export_patch,
                     )
@@ -464,13 +554,14 @@ class AtroposOrchestrator:
                         f"Summary: {task.summary}\nRationale: {proposal.rationale}\nCommit: {rev}",
                         cassette_key=eff_cassette,
                     )
+                    primary_rel = ", ".join(patched_rels)
                     try:
                         coach_data = json.loads(_strip_json_fences(coach_resp.content))
                         if not isinstance(coach_data, dict):
                             raise ValueError("Coach output was not a JSON object")
                     except ValueError:
                         coach_data = {
-                            "failure_signature": f"fix_{target_rel.replace('/', '_')}",
+                            "failure_signature": f"fix_{patched_rels[0].replace('/', '_')}",
                             "edit_rationale": proposal.rationale[:400],
                             "predicted_outcome": "All locked unit tests pass",
                             "observed_outcome": f"Verified green in sandbox commit {rev[:8]}",
@@ -491,11 +582,11 @@ class AtroposOrchestrator:
                         audit_events,
                         coach_data,
                         trust_context=TrustLevel.REPO_INTERNAL,
-                        eval_context=f"{repo_path.name}:{target_rel}",
+                        eval_context=f"{repo_path.name}:{patched_rels[0]}",
                         audit_logger=audit,
                     )
                     coach_entry_id = sim_entry.entry_id if sim_entry else None
-                    await treg.notify_event("RUN_VERIFIED_GREEN", {"run_id": rid, "target_file": target_rel, "rev": rev})
+                    await treg.notify_event("RUN_VERIFIED_GREEN", {"run_id": rid, "target_files": patched_rels, "rev": rev})
                     sandbox.cleanup()
                     self._set_phase(RunPhase.COMPLETED)
 
@@ -510,9 +601,10 @@ class AtroposOrchestrator:
                         verified_fix=True,
                         trace_path=str(audit.trace_path),
                         coach_entry_id=coach_entry_id,
-                        summary_message=f"Verified fix committed ({rev[:8]}) and exported to {export_patch.name}.",
+                        summary_message=f"Verified fix for {primary_rel} committed ({rev[:8]}) and exported to {export_patch.name}.",
                     )
                     audit.log(EventType.RUN_FINISH, ActorRole.SYSTEM, TrustLevel.REPO_INTERNAL, payload=summary.model_dump(mode="json"))
+                    _write_morning_review_report(summary, target_files=patched_rels, patch_diff=show_diff)
                     return summary
 
                 last_failure = green_combined[-500:]
@@ -534,6 +626,7 @@ class AtroposOrchestrator:
                 summary_message=f"Failed to verify fix after {self.config.max_retries_per_bug} attempts: {last_failure[:200]}",
             )
             audit.log(EventType.RUN_FINISH, ActorRole.SYSTEM, TrustLevel.REPO_INTERNAL, payload=summary.model_dump(mode="json"))
+            _write_morning_review_report(summary)
             return summary
 
         except KillSwitchTriggered as exc:
@@ -556,6 +649,7 @@ class AtroposOrchestrator:
                 summary_message=f"Aborted by Kill Switch ({kill.kill_source}): {exc.reason}",
             )
             audit.log(EventType.RUN_FINISH, ActorRole.KILL_SWITCH, TrustLevel.SYSTEM, payload=summary.model_dump(mode="json"))
+            _write_morning_review_report(summary)
             return summary
 
         except (BudgetExceededError, Exception) as exc:
@@ -580,4 +674,5 @@ class AtroposOrchestrator:
                 summary_message=safe_err,
             )
             audit.log(EventType.RUN_FINISH, ActorRole.SYSTEM, TrustLevel.SYSTEM, payload=summary.model_dump(mode="json"))
+            _write_morning_review_report(summary)
             return summary

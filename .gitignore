@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 APIs.txt
+Repos.txt
 *secrets*
 
 # Python environments & caches

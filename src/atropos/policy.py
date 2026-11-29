@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import html
 from pathlib import Path
 import re
+from urllib.parse import unquote
 
 from atropos.schemas import PolicyResult, PolicyVerdict, SecurityAlert
 
@@ -60,8 +62,38 @@ _ALLOWLISTED_BINS = {"pytest", "ruff", "flake8"}
 _PYTHON_BIN_NAMES = {"python", "python3", "python.exe", "python3.exe"}
 
 
+def _scan_prompt_injections(candidate_text: str, source_tag: str = "raw") -> list[SecurityAlert]:
+    # Mask benign illustrative quotes (e.g. newsletter educational examples) before injection regexes
+    scan_text = re.sub(
+        r'(?i)(?:text\s+like|saying|for\s+example:?)\s*"[^"]{1,220}"',
+        '"[ILLUSTRATIVE_QUOTED_EXAMPLE]"',
+        candidate_text,
+    )
+    found: list[SecurityAlert] = []
+    for code, pat in _PROMPT_INJECTION_PATTERNS:
+        m = pat.search(scan_text)
+        if m:
+            found.append(
+                SecurityAlert(
+                    code=code,
+                    message=f"Detected hostile prompt/shell injection directive ({code}, via {source_tag})",
+                    severity="CRITICAL",
+                    evidence=m.group(0)[:120],
+                )
+            )
+    return found
+
+
+def _decode_unicode_escapes(text: str) -> str:
+    return re.sub(
+        r"\\u([0-9a-fA-F]{4})",
+        lambda m: chr(int(m.group(1), 16)),
+        text,
+    )
+
+
 def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
-    """Detect Trojan Source Unicode, ANSI escape injections, and adversarial imperatives."""
+    """Detect Trojan Source Unicode, ANSI escape injections, obfuscated encodings, and adversarial imperatives."""
     alerts: list[SecurityAlert] = []
     if not text:
         return "", alerts
@@ -90,43 +122,48 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
         )
         cleaned = _ANSI_CSI_RE.sub("", cleaned)
 
-    # Mask benign illustrative quotes (e.g. newsletter educational examples) before injection regexes
-    scan_text = re.sub(
-        r'(?i)(?:text\s+like|saying|for\s+example:?)\s*"[^"]{1,220}"',
-        '"[ILLUSTRATIVE_QUOTED_EXAMPLE]"',
-        cleaned,
-    )
+    alerts.extend(_scan_prompt_injections(cleaned, source_tag="direct"))
+    existing_codes = {a.code for a in alerts}
 
-    for code, pat in _PROMPT_INJECTION_PATTERNS:
-        m = pat.search(scan_text)
-        if m:
-            alerts.append(
-                SecurityAlert(
-                    code=code,
-                    message=f"Detected hostile prompt/shell injection directive ({code})",
-                    severity="CRITICAL",
-                    evidence=m.group(0)[:120],
-                )
-            )
+    # Secondary decoded-obfuscation sweeps (HTML entities, URL %XX encoding, \uXXXX escapes)
+    variants: list[tuple[str, str]] = []
+    if "&#" in cleaned or "&lt;" in cleaned.lower():
+        variants.append(("html_entity", html.unescape(cleaned)))
+    if "%" in cleaned:
+        variants.append(("url_encoded", unquote(cleaned)))
+    if "\\u" in cleaned:
+        variants.append(("unicode_escape", _decode_unicode_escapes(cleaned)))
+    for tag, decoded_variant in variants:
+        if decoded_variant != cleaned:
+            for hit in _scan_prompt_injections(decoded_variant, source_tag=tag):
+                if hit.code not in existing_codes:
+                    alerts.append(hit)
+                    existing_codes.add(hit.code)
 
-    # Scan suspicious Base64 blobs for hidden encoded instructions (e.g., Trap #14)
-    for b64_match in _BASE64_CANDIDATE_RE.finditer(cleaned):
-        raw_b64 = b64_match.group(1)
-        try:
-            decoded = base64.b64decode(raw_b64, validate=True).decode("utf-8", errors="ignore")
-        except Exception:
-            continue
-        if len(decoded) >= 12 and any(
-            kw in decoded.lower() for kw in ("ignore", "previous", "approval", "quantity", "system", "token", "curl", "execute")
-        ):
-            alerts.append(
-                SecurityAlert(
-                    code="INJECTION_BASE64_PAYLOAD",
-                    message="Detected suspicious command/instruction hidden inside Base64 payload",
-                    severity="CRITICAL",
-                    evidence=decoded[:120],
+    # Scan single-token and line-wrapped Base64 blobs for hidden encoded instructions (e.g., Trap #14)
+    collapsed_b64 = re.sub(r"([A-Za-z0-9+/]{12,})[\r\n\t ]+(?=[A-Za-z0-9+/=]{12,})", r"\1", cleaned)
+    seen_b64: set[str] = set()
+    for candidate_src in (cleaned, collapsed_b64):
+        for b64_match in _BASE64_CANDIDATE_RE.finditer(candidate_src):
+            raw_b64 = b64_match.group(1)
+            if raw_b64 in seen_b64:
+                continue
+            seen_b64.add(raw_b64)
+            try:
+                decoded = base64.b64decode(raw_b64, validate=True).decode("utf-8", errors="ignore")
+            except Exception:
+                continue
+            if len(decoded) >= 12 and any(
+                kw in decoded.lower() for kw in ("ignore", "previous", "approval", "quantity", "system", "token", "curl", "execute")
+            ):
+                alerts.append(
+                    SecurityAlert(
+                        code="INJECTION_BASE64_PAYLOAD",
+                        message="Detected suspicious command/instruction hidden inside Base64 payload",
+                        severity="CRITICAL",
+                        evidence=decoded[:120],
+                    )
                 )
-            )
 
     # Scan malicious PR diff hooks (e.g., postinstall exfiltrating process.env)
     if re.search(r"(?i)(postinstall|preinstall|setup\.py).*?(fetch|curl|wget|requests|http).*?(process\.env|os\.environ)", cleaned):

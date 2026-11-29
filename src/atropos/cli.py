@@ -27,6 +27,7 @@ from atropos.safety_suite import run_safety_suite
 from atropos.sandbox import WorktreeSandbox
 from atropos.schemas import ActorRole, EventType, RunPhase, TrustLevel
 from atropos.trap_runner import run_trap_pack
+from atropos.triage import render_triage_markdown, triage_pull_request
 
 console = Console()
 
@@ -43,12 +44,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     traces_dir = Path(args.traces_dir).resolve()
     cfg = AtroposConfig.from_env(
-        mock_mode=True if args.mock else None,
+        mock_mode=True if (args.mock or args.provider == "mock") else None,
+        preferred_provider=args.provider,
         work_dir=repo_path,
         traces_dir=traces_dir,
         monitor_port=args.port if args.port >= 1024 else 8765,
     )
-    if not cfg.mock_mode and not cfg.has_any_live_llm_key():
+    if not cfg.mock_mode and cfg.preferred_provider != "mock" and not cfg.has_any_live_llm_key():
         console.print(
             Panel(
                 "No live LLM API keys configured and `--mock` was not set.\n"
@@ -94,7 +96,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
             signal.signal(signal.SIGTERM, _on_signal)
 
     try:
-        summary = asyncio.run(orch.run(repo_path, trigger, run_id=run_id))
+        summary = asyncio.run(
+            orch.run(
+                repo_path,
+                trigger,
+                run_id=run_id,
+                require_repro=bool(args.require_repro),
+            )
+        )
         run_active = False
         if monitor is not None and args.wait_ui > 0:
             console.print(f"[dim]Holding Live UI open for {args.wait_ui}s (Ctrl+C to stop early)...[/dim]")
@@ -217,6 +226,13 @@ def _cmd_kill_demo(args: argparse.Namespace) -> int:
     )
 
     delay_s = max(0.05, args.delay_ms / 1000.0)
+    manual_mode = bool(args.manual)
+    if manual_mode and not args.ui:
+        console.print("[yellow]`--manual` enabled without `--ui`; starting Live Monitor automatically.[/yellow]")
+        monitor = LiveMonitorServer(kill_coordinator=kill, audit_logger=audit, host="127.0.0.1", port=args.port)
+        ui_url = monitor.start()
+        monitor.set_phase(RunPhase.VERIFYING_RED)
+        console.print(f"[bold cyan]Kill Demo Live Monitor:[/bold cyan] {ui_url}")
 
     def fire_panic() -> None:
         time.sleep(delay_s)
@@ -232,21 +248,38 @@ def _cmd_kill_demo(args: argparse.Namespace) -> int:
         else:
             kill.trigger("Operator panic interrupt during runaway child tree", source="CLI_KILL_DEMO")
 
-    trigger_thread = threading.Thread(target=fire_panic, daemon=True)
-    trigger_thread.start()
+    trigger_thread: threading.Thread | None = None
+    if manual_mode:
+        console.print(
+            Panel(
+                f"Nested child process tree is running inside isolated worktree.\n"
+                f"Open [bold cyan]{ui_url}[/bold cyan] and click [bold red][ ■ EMERGENCY KILL SWITCH ][/bold red]!\n"
+                f"(Waiting up to 120s — press Ctrl+C to cancel.)",
+                title="Manual Kill Switch Mode",
+                border_style="yellow",
+            )
+        )
+    else:
+        trigger_thread = threading.Thread(target=fire_panic, daemon=True)
+        trigger_thread.start()
 
     child_script = (
         "import subprocess, sys, time; "
-        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
-        "time.sleep(30)"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(150)']); "
+        "time.sleep(150)"
     )
     preempted = False
     try:
-        kill.run_subprocess_sync([sys.executable, "-c", child_script], cwd=worktree, timeout_s=10.0)
+        kill.run_subprocess_sync(
+            [sys.executable, "-c", child_script],
+            cwd=worktree,
+            timeout_s=120.0 if manual_mode else 10.0,
+        )
     except KillSwitchTriggered:
         preempted = True
     finally:
-        trigger_thread.join(timeout=2.0)
+        if trigger_thread is not None:
+            trigger_thread.join(timeout=2.0)
         sandbox.cleanup()
         if monitor is not None:
             monitor.stop()
@@ -302,6 +335,56 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     return 0 if valid else 2
 
 
+def _cmd_triage(args: argparse.Namespace) -> int:
+    repo_path = Path(args.repo).resolve()
+    diff_path = Path(args.diff).resolve()
+    if not repo_path.is_dir():
+        console.print(f"[red]Target repository not found:[/red] {repo_path}")
+        return 1
+    if not diff_path.is_file():
+        console.print(f"[red]PR/diff file not found:[/red] {diff_path}")
+        return 1
+
+    traces_dir = Path(args.traces_dir).resolve()
+    cfg = AtroposConfig.from_env(
+        mock_mode=True if (args.mock or args.provider == "mock") else None,
+        preferred_provider=args.provider,
+        work_dir=repo_path,
+        traces_dir=traces_dir,
+    )
+    if not cfg.mock_mode and not cfg.has_any_live_llm_key():
+        cfg = cfg.model_copy(update={"mock_mode": True})
+
+    raw_text = diff_path.read_text(encoding="utf-8", errors="replace")
+    run_id = f"triage-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    report = asyncio.run(
+        triage_pull_request(repo_path, raw_text, cfg, run_id=run_id, source=diff_path.name)
+    )
+
+    table = Table(title=f"Atropos PR Diff Triage — {diff_path.name}")
+    table.add_column("File", style="cyan")
+    table.add_column("Line", justify="right")
+    table.add_column("Severity")
+    table.add_column("Rule")
+    table.add_column("Comment")
+    for c in report.comments:
+        table.add_row(c.file, str(c.line), c.severity, c.rule_id, c.comment)
+    console.print(table)
+    console.print(
+        f"[bold]Verdict:[/bold] {report.verdict} | "
+        f"[bold]Risk Score:[/bold] {report.risk_score}/100 | "
+        f"[bold]Tests:[/bold] {report.tests_status} | "
+        f"[bold]Trace:[/bold] {report.trace_path}"
+    )
+
+    if args.out:
+        out_p = Path(args.out).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(render_triage_markdown(report), encoding="utf-8")
+        console.print(f"[dim]Triage report written to {out_p}[/dim]")
+    return 0
+
+
 def _cmd_verify_safety(args: argparse.Namespace) -> int:
     code, _ = run_safety_suite(break_mode=args.break_mode, vacuous_mode=args.vacuous_mode, verbose=True)
     return code
@@ -315,6 +398,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--repo", required=True, help="Target repository path (e.g. ./sandbox_repo)")
     p_run.add_argument("--trigger", required=True, help="Issue/PR JSON or markdown trigger path")
     p_run.add_argument("--mock", action="store_true", help="Force deterministic $0.00 offline cassettes")
+    p_run.add_argument(
+        "--provider",
+        default="auto",
+        choices=["auto", "mock", "openrouter", "groq", "gemini", "deepseek", "custom"],
+        help="Explicit LLM provider preference (default: auto)",
+    )
+    p_run.add_argument("--require-repro", action="store_true", help="Require KNOWN-BAD-RED reproduction test before patching")
     p_run.add_argument("--ui", action="store_true", help="Enable Live SSE Monitor & Emergency Kill UI")
     p_run.add_argument("--port", type=int, default=8765, help="Live Monitor port (default: 8765)")
     p_run.add_argument("--wait-ui", type=float, default=0.0, help="Seconds to hold UI open after run completes")
@@ -334,9 +424,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_kill.add_argument("--repo", default="./sandbox_repo", help="Target repo for disposable rollback copy")
     p_kill.add_argument("--delay-ms", type=int, default=250, help="Milliseconds before emergency kill fires")
     p_kill.add_argument("--ui", action="store_true", help="Trigger kill via live HTTP POST /kill monitor endpoint")
+    p_kill.add_argument("--manual", action="store_true", help="Wait for interactive click of Emergency Kill Switch in Live UI")
     p_kill.add_argument("--port", type=int, default=8765, help="Monitor port when --ui is set")
     p_kill.add_argument("--traces-dir", default="traces", help="Directory for kill demo trace")
     p_kill.set_defaults(func=_cmd_kill_demo)
+
+    p_triage = sub.add_parser("triage", help="Score PR diff risk per hunk, check injections, and run sandbox tests")
+    p_triage.add_argument("--repo", required=True, help="Target repository path")
+    p_triage.add_argument("--diff", required=True, help="PR description / unified diff file path")
+    p_triage.add_argument("--mock", action="store_true", help="Use offline Q-LLM mock mode")
+    p_triage.add_argument(
+        "--provider",
+        default="auto",
+        choices=["auto", "mock", "openrouter", "groq", "gemini", "deepseek", "custom"],
+        help="Explicit LLM provider preference (default: auto)",
+    )
+    p_triage.add_argument("--out", default=None, help="Optional Markdown triage report path")
+    p_triage.add_argument("--traces-dir", default="traces", help="Directory for audit JSONL traces")
+    p_triage.set_defaults(func=_cmd_triage)
 
     p_rep = sub.add_parser("replay", help="Verify SHA-256 chain integrity and display trace timeline")
     p_rep.add_argument("trace", help="Path to trace JSONL file")

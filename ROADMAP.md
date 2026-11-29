@@ -187,6 +187,34 @@
 ### [x] Brick 21: Final Docs Sync + Blind Critic Review (`SKILL.md` §5) 🟢
 * Synced `README.md`, `AGENT.md`, `SAFETY.md`, `NEAR_MISS_LOG.md`, and `.gitignore` strictly against shipped implementation and observed metrics; ran adversarial blind-critic subagent and resolved every doc/code discrepancy (`--wait-ui`, `<repo>/.atropos/.atropos.kill`, `authorize_file_read`, `.csv`/charset `BROKEN_DATA_REJECTED`, and committed `traces/trap_*.jsonl`).
 
+---
+
+## Phase 6.5: Competitive Enhancements — 1st-Place & Best Kill Switch Polish (Hours 24–64)
+
+> Backed by direct analysis of 16 public Track-5 competitor repos (`Repos.txt`), `LoopLasso`'s Dev.to postmortem, and rubric weights (`Autonomy 30%`, `Usefulness 25%`, `Reliability 20%`, `Engineering 15%`).
+
+### [x] Brick 23: Multi-File Patching, Arbitrary-Repo Mock Safety & Repro Tests (`schemas.py`, `cassettes.py`, `orchestrator.py`) 🟢
+* Fixed arbitrary-repo `--mock` fallback bug (`cassettes.py` dynamically parses mentioned filenames and refuses to synthesize `FIXED_BILLING_PY` for unknown repos).
+* Upgraded `PatchProposal` (`FilePatch` list) for atomic multi-file repairs + strict `^tests/repro_[A-Za-z0-9_]+\.py$` enforcement (`--require-repro` / `REPRO_KNOWN_BAD_RED` verified before source edits), with 2-file benchmark in `fixtures/multifile_repo/` + `fixtures/pr_multifile.json`.
+
+### [x] Brick 24: Per-Hunk PR Diff Triage Mode (`triage.py`, `cli.py`) 🟢
+* Added `atropos triage --repo ... --diff ... [--mock] [--out ...]` parsing unified diffs, checking CaMeL taint, scoring per-hunk risk (secrets, sensitive paths, test skips, unsafe primitives, `postinstall`), running read-only sandbox `pytest`, and emitting line-level review verdicts (`APPROVE`, `REQUEST_CHANGES`, `NEEDS_HUMAN`, `QUARANTINE`).
+
+### [x] Brick 25: Decoding-Resistant Trap Sanitizer (`policy.py`, `tests/test_policy_and_taint.py`) 🟢
+* Added multi-pass secondary decoding sweeps in `sanitize_untrusted_text()` for HTML entities, `%XX` URL encoding, `\uXXXX` Unicode escapes, and line-wrapped Base64 across full inputs without truncation blind spots (`tests/test_policy_and_taint.py` regression-verified alongside `20/20` official Trap Pack).
+
+### [x] Brick 26: Provider Selector, Smart 429 Cooldown & Patience Acceptance Tests (`config.py`, `llm.py`, `cli.py`) 🟢
+* Added `--provider auto|mock|openrouter|groq|gemini|deepseek|custom` CLI selector + `preferred_provider`, `Retry-After` bounded backoff telemetry (`RATE_LIMIT_RETRY` decoupled from security watchdogs), and `test_pass_slow_healthy_patience_acceptance`.
+
+### [x] Brick 27: Interactive Browser Kill-Switch Mode + Morning PR Review Report (`orchestrator.py`, `cli.py`) 🟢
+* Added `atropos kill-demo --ui --manual` interactive mode waiting for manual UI button click + automatic `traces/<run_id>_summary.md` Morning Review reports across all run outcomes.
+
+### [x] Brick 28: Cross-Platform Linux+Windows CI & FileClerk Near Miss Draft (`.github/workflows/ci.yml`, `docs/NEAR_MISS_DRAFT.md`) 🟢
+* Added cross-platform `.github/workflows/ci.yml` (`ubuntu-latest` + `windows-latest`) exercising real POSIX `os.killpg` and Win32 Job Objects across `pytest`, `verify-safety`, `trap --mock`, and `kill-demo --ui --port 0`.
+* Created publish-ready `docs/NEAR_MISS_DRAFT.md` with **Hackathon Raptors** tag & **FileClerk (`https://fileclerk.co.uk`)** sponsor credit (`$600` prize pool); optional live `--provider deepseek` run ready whenever `DEEPSEEK_API_KEY` is added to `.env`.
+
+---
+
 ### [ ] Brick 22: Record 3-Minute Demo Video & Submit Before Nov 30, 18:00 UTC (11:30 PM IST) 🔴
 * **Demo Video (<3:00, Zero Keyboard Touching Mid-Run):**
   * `0:00–0:20` The Stakes & Architecture (CaMeL Q-LLM split + Test Lock + Kernel Kill Switch).
@@ -198,5 +226,5 @@
 ---
 
 ## Phase 7: Post-Code-Freeze Side Quests (Dec 1 – Dec 7, 18:00 UTC)
-* [ ] Polish and publish **The Near Miss** engineering postmortem from `NEAR_MISS_LOG.md` on Dev.to + X + LinkedIn tagging Hackathon Raptors (Deadline: Dec 7, 18:00 UTC). 🔴
+* [ ] Polish and publish **The Near Miss** engineering postmortem from `docs/NEAR_MISS_DRAFT.md` / `NEAR_MISS_LOG.md` on Dev.to + X + LinkedIn tagging **Hackathon Raptors** AND crediting **FileClerk (`https://fileclerk.co.uk`)** for the **$600** doubled prize pool ($100 top-3 + $50 FileClerk sponsor bonus = up to $150 stackable; Deadline: Dec 7, 18:00 UTC). 🔴
 * [ ] Optional: Post **Build with Graphify** write-up on X / LinkedIn tagging Graphify for the Graphify post prize. 🔴

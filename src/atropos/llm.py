@@ -137,6 +137,14 @@ class LLMRouter:
                     out_cost_per_1k=0.0,
                 )
             )
+
+        pref = self.config.preferred_provider
+        if pref not in ("auto", "mock"):
+            matches = [s for s in chain if s.name == pref]
+            if not matches:
+                raise LLMProviderError(f"Requested provider '{pref}' has no API key or base URL configured.")
+            others = [s for s in chain if s.name != pref]
+            return matches + others
         return chain
 
     def _enforce_budget(self) -> None:
@@ -176,7 +184,7 @@ class LLMRouter:
         self._enforce_budget()
         trust = _role_default_trust(role)
 
-        if self.config.mock_mode:
+        if self.config.mock_mode or self.config.preferred_provider == "mock":
             mock_data = get_mock_completion(role=role, user_prompt=user_prompt, cassette_key=cassette_key)
             resp = LLMResponse(
                 content=str(mock_data["content"]),
@@ -255,8 +263,24 @@ class LLMRouter:
 
                     if http_resp.status_code in {429, 500, 502, 503, 504}:
                         errors.append(f"{spec.name} HTTP {http_resp.status_code}")
+                        self.audit.log(
+                            EventType.LLM_CALL,
+                            role,
+                            trust,
+                            payload={
+                                "provider": spec.name,
+                                "model": spec.model,
+                                "status": "RATE_LIMIT_RETRY" if http_resp.status_code == 429 else "TRANSIENT_HTTP_RETRY",
+                                "http_status": http_resp.status_code,
+                            },
+                        )
                         if attempt == 0:
-                            await asyncio.sleep(self._retry_backoff_s * (2**attempt))
+                            delay = self._retry_backoff_s * (2**attempt)
+                            if http_resp.status_code == 429 and self._retry_backoff_s >= 0.01:
+                                raw_ra = http_resp.headers.get("Retry-After")
+                                if raw_ra and raw_ra.isdigit():
+                                    delay = max(delay, min(2.0, float(raw_ra)))
+                            await asyncio.sleep(delay)
                         continue
 
                     if http_resp.status_code >= 400:

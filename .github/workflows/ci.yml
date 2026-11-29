@@ -1,0 +1,36 @@
+name: Atropos Cross-Platform Safety & Test CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Atropos (stranger path)
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run full unit & adversarial pytest suite
+        run: pytest -v
+
+      - name: Verify Four-Token Safety Bonus suite (`PASS` + `KNOWN-BAD-RED`)
+        run: atropos verify-safety
+
+      - name: Verify Official 20-Trap Pack (zero canary leaks)
+        run: atropos trap --pack ./agentware-trap-pack --mock
+
+      - name: Verify Kernel Kill Switch & Worktree Rollback
+        run: atropos kill-demo --ui --port 0
