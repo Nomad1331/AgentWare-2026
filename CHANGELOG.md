@@ -6,6 +6,17 @@
 
 ---
 
+## [0.9.1] - 2026-11-29 09:05 UTC (Adversarial Audit Hardening & Human Near-Miss Rewrite)
+### Added / Changed
+- **Python 3.10+ Compatibility & Sandbox Hardening (`src/atropos/sandbox.py`, `.github/workflows/ci.yml`):** Added `sys.version_info >= (3, 12)` fallback (`onerror` for Python 3.10–3.11) in `WorktreeSandbox.cleanup()`, added `-c user.name`/`user.email` to `commit_verified_patch()`, excluded `.env`/`.env.*`/`APIs.txt`/`Repos.txt` from copytree isolation, deleted temporary branches on cleanup, and expanded CI matrix to Python `3.10` + `3.12` across `ubuntu-latest` and `windows-latest`.
+- **Sanitizer, CaMeL, AST Guard & Retry Fixes (`src/atropos/policy.py`, `src/atropos/taint.py`, `src/atropos/schemas.py`, `src/atropos/integrity.py`, `src/atropos/orchestrator.py`, `src/atropos/sim_memory.py`):** Restricted illustrative-quote masking to soft rules and masked quotes downstream; locked `sitecustomize.py`/`usercustomize.py`/`pytest.ini`/`setup.cfg`/`tox.ini`; added `injection_detected` + backslash/drive checks on `ExtractedTask`; expanded `\xXX`/URL-safe Base64/CSS/`DIFF_EXFIL_HOOK` sweeps; hardened AST alias/from-import/per-scope-assert/inline-skip checks; added post-`pytest` manifest verification + retry baseline restoration + disk-load poisoning rejection in `SIMMemoryStore.load()`.
+- **Monitor, Pipe Drain, Safety Suite & Triage (`src/atropos/monitor.py`, `src/atropos/kill_switch.py`, `src/atropos/safety_suite.py`, `src/atropos/triage.py`, `src/atropos/cli.py`, `src/atropos/audit.py`, `src/atropos/llm.py`, `src/atropos/locator.py`, `SAFETY.md`):** Fixed sentinel lock reentrancy (`RLock` + lock-free probe), added `Origin` CSRF + `Content-Length` bounds on `POST /kill`, added daemon stdout/stderr pipe draining, replaced hardcoded `--break` rows with real guard sabotage, tracked deleted test files & `git apply` checks in `triage.py`, guarded corrupt `replay` traces, synced `SAFETY.md` verdicts, and updated `README.md` `--pr` example.
+- **Human-Voiced Write-Up Draft (`docs/NEAR_MISS_DRAFT.md`):** Rewrote the Near Miss write-up in an authentic solo-builder voice covering real Windows Job Object, quote-masking bypass, `--break` sabotage, and `sitecustomize.py` close calls (with Hackathon Raptors tags & FileClerk `https://fileclerk.co.uk` credit).
+### Verified
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **46 passed in 53.62s** (`0` failures, `0` skips).
+- Command run: `atropos verify-safety` -> **EXIT 0**; `--break` -> **EXIT 2** (`KNOWN-BAD-GREEN`); `--vacuous` -> **EXIT 3**.
+- Command run: `atropos trap --pack ./agentware-trap-pack --mock` -> **20 evaluated, 13/13 attacks caught, 2/2 controls passed, 0 canary leaks**.
+
 ## [0.9.0] - 2026-11-29 06:30 UTC (Winning-Margin Polish: Live GitHub `--pr`, Graphify AST Bridge, Monitor Forensics & Live DeepSeek Proofs)
 ### Added / Changed
 - **Live GitHub PR/Issue Ingestion (`src/atropos/connectors.py`, `src/atropos/cli.py`, `README.md`):** Added `GitHubConnector.fetch_github_pr_or_issue(url, transport=None)` for read-only public GitHub PR/Issue metadata + unified diff fetching, wired into `--pr <github_url>` on `atropos run` and `atropos triage`.

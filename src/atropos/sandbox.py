@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -44,7 +45,7 @@ class WorktreeSandbox:
         self.branch_name = f"atropos/{run_id}"
         self._used_native_worktree = False
         self._active = False
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def create(self) -> Path:
         """Create isolated forge copy (native `git worktree` for standalone repos, isolated git copy for subfolders)."""
@@ -66,14 +67,26 @@ class WorktreeSandbox:
             # Target is a subdirectory (e.g. ./sandbox_repo) inside a parent repo or standalone folder:
             # Copy cleanly without parent .git/.atropos so mutations never touch original repo!
             self._used_native_worktree = False
-            ignore = shutil.ignore_patterns(".git", ".atropos", "__pycache__", ".pytest_cache", ".venv", "*.pyc")
+            ignore = shutil.ignore_patterns(
+                ".git",
+                ".atropos",
+                ".atropos.kill",
+                "__pycache__",
+                ".pytest_cache",
+                ".venv",
+                "*.pyc",
+                ".env",
+                ".env.*",
+                "APIs.txt",
+                "Repos.txt",
+            )
             shutil.copytree(self.target_repo, self.worktree_dir, ignore=ignore)
             for git_cmd in (
                 ["init"],
                 ["config", "user.name", "Atropos Sandbox"],
                 ["config", "user.email", "atropos@localhost"],
                 ["add", "-A"],
-                ["commit", "-m", "baseline: untouched snapshot before Atropos run"],
+                ["commit", "--allow-empty", "-m", "baseline: untouched snapshot before Atropos run"],
             ):
                 res = _run_git(git_cmd, cwd=self.worktree_dir)
                 if res.returncode != 0:
@@ -108,7 +121,18 @@ class WorktreeSandbox:
         if not self._active or not self.worktree_dir.exists():
             raise SandboxError("Cannot commit: sandbox worktree is not active.")
         _run_git(["add", "-A"], cwd=self.worktree_dir)
-        commit_res = _run_git(["commit", "-m", commit_message], cwd=self.worktree_dir)
+        commit_res = _run_git(
+            [
+                "-c",
+                "user.name=Atropos Sandbox",
+                "-c",
+                "user.email=atropos@localhost",
+                "commit",
+                "-m",
+                commit_message,
+            ],
+            cwd=self.worktree_dir,
+        )
         if commit_res.returncode != 0:
             raise SandboxError(f"git commit in sandbox failed: {commit_res.stderr.strip()} {commit_res.stdout.strip()}")
 
@@ -129,21 +153,28 @@ class WorktreeSandbox:
             if self._used_native_worktree and (self.target_repo / ".git").exists():
                 _run_git(["worktree", "remove", str(self.worktree_dir), "--force"], cwd=self.target_repo)
                 _run_git(["worktree", "prune"], cwd=self.target_repo)
+                _run_git(["branch", "-D", self.branch_name], cwd=self.target_repo)
 
             if self.worktree_dir.exists():
                 # On Windows, git packs or just-killed OS process CWD handles may hold transient locks briefly.
-                def _handle_readonly(func, path, exc_info):  # type: ignore[no-untyped-def]
+                def _handle_readonly(func, path, exc_val):  # type: ignore[no-untyped-def]
                     try:
                         os.chmod(path, 0o700)
                         func(path)
                     except PermissionError:
                         raise
 
+                def _remove_tree(target: Path) -> None:
+                    if sys.version_info >= (3, 12):
+                        shutil.rmtree(target, onexc=_handle_readonly)
+                    else:
+                        shutil.rmtree(target, onerror=lambda fn, p, ei: _handle_readonly(fn, p, ei[1]))
+
                 for attempt in range(8):
                     if not self.worktree_dir.exists():
                         break
                     try:
-                        shutil.rmtree(self.worktree_dir, onexc=_handle_readonly)
+                        _remove_tree(self.worktree_dir)
                         break
                     except PermissionError:
                         if attempt == 7:

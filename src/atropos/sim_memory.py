@@ -46,9 +46,12 @@ class SIMMemoryStore:
         entries: list[SIMEntry] = []
         for item in raw:
             try:
-                entries.append(SIMEntry.model_validate(item))
+                entry = SIMEntry.model_validate(item)
             except Exception:
                 continue
+            if self._is_poisoned_text(f"{entry.failure_signature} {entry.edit_rationale} {entry.eval_context}"):
+                continue
+            entries.append(entry)
         return entries
 
     def _save(self, entries: list[SIMEntry]) -> None:

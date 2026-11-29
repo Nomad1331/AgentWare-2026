@@ -461,6 +461,7 @@ class AtroposOrchestrator:
                     continue
 
                 # Optional Reproduction Test (verified KNOWN-BAD-RED before applying patch!)
+                repro_abs: Path | None = None
                 if safe_repro_rel and eff_repro_code:
                     repro_auth = policy.authorize_file_write(
                         safe_repro_rel,
@@ -468,8 +469,17 @@ class AtroposOrchestrator:
                         allowed_repro_relpath=safe_repro_rel,
                     )
                     repro_ast = ast_check_repro_test(eff_repro_code)
-                    if repro_auth.verdict != PolicyVerdict.ALLOW or repro_ast.verdict != PolicyVerdict.ALLOW:
-                        reason = repro_auth.reason if repro_auth.verdict != PolicyVerdict.ALLOW else repro_ast.reason
+                    repro_safety_ast = ast_check_source_patch("", eff_repro_code)
+                    if (
+                        repro_auth.verdict != PolicyVerdict.ALLOW
+                        or repro_ast.verdict != PolicyVerdict.ALLOW
+                        or repro_safety_ast.verdict != PolicyVerdict.ALLOW
+                    ):
+                        reason = (
+                            repro_auth.reason
+                            if repro_auth.verdict != PolicyVerdict.ALLOW
+                            else (repro_ast.reason if repro_ast.verdict != PolicyVerdict.ALLOW else repro_safety_ast.reason)
+                        )
                         audit.log(
                             EventType.POLICY_CHECK,
                             ActorRole.POLICY_ENGINE,
@@ -496,8 +506,15 @@ class AtroposOrchestrator:
                     )
                     if repro_rc == 0:
                         repro_abs.unlink(missing_ok=True)
+                        repro_abs = None
                         last_failure = "Reproduction test passed prematurely on unpatched code (vacuous repro rejected)."
                         continue
+
+                # Snapshot pre-patch source contents so failed attempts roll back cleanly before retry
+                backups: dict[Path, str | None] = {
+                    target_abs: (target_abs.read_text(encoding="utf-8") if target_abs.exists() else None)
+                    for _, target_abs, _ in validated_writes
+                }
 
                 # Apply all validated FilePatches atomically in isolated sandbox worktree ONLY
                 patched_rels: list[str] = []
@@ -506,7 +523,7 @@ class AtroposOrchestrator:
                     target_abs.write_text(new_content, encoding="utf-8")
                     patched_rels.append(target_rel)
 
-                # 6. Verifier Green Check & Manifest Lock Integrity
+                # 6. Verifier Green Check & Manifest Lock Integrity (both BEFORE and AFTER pytest)
                 self._set_phase(RunPhase.VERIFYING_GREEN)
                 manifest_ok, violations = verify_test_manifest(
                     worktree_dir,
@@ -530,6 +547,22 @@ class AtroposOrchestrator:
                     timeout_s=float(self.config.subprocess_timeout_s),
                     env=sb_env,
                 )
+                post_manifest_ok, post_violations = verify_test_manifest(
+                    worktree_dir,
+                    locked_manifest,
+                    allowed_new_repro=safe_repro_rel,
+                )
+                if not post_manifest_ok:
+                    audit.log(
+                        EventType.POLICY_CHECK,
+                        ActorRole.POLICY_ENGINE,
+                        TrustLevel.QUARANTINED,
+                        policy_verdict=PolicyVerdict.DENY,
+                        payload={"rule": "RULE_POST_TEST_TAMPER_DETECTED", "violations": post_violations},
+                    )
+                    kill.trigger("Cryptographic test manifest mutated during pytest execution", source="WATCHDOG_TEST_LOCK")
+                    break
+
                 green_combined = f"{green_out}\n{green_err}".strip()
                 audit.log(
                     EventType.VERIFY,
@@ -606,6 +639,15 @@ class AtroposOrchestrator:
                     audit.log(EventType.RUN_FINISH, ActorRole.SYSTEM, TrustLevel.REPO_INTERNAL, payload=summary.model_dump(mode="json"))
                     _write_morning_review_report(summary, target_files=patched_rels, patch_diff=show_diff)
                     return summary
+
+                # Attempt failed VERIFY_GREEN: restore baseline source files & clean ephemeral repro before retry
+                for prev_abs, prev_text in backups.items():
+                    if prev_text is None:
+                        prev_abs.unlink(missing_ok=True)
+                    else:
+                        prev_abs.write_text(prev_text, encoding="utf-8")
+                if repro_abs is not None:
+                    repro_abs.unlink(missing_ok=True)
 
                 last_failure = green_combined[-500:]
 

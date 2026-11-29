@@ -64,3 +64,13 @@ def test_known_bad_red_ast_rejects_fake_green_patches_and_vacuous_repro() -> Non
     # Vacuous & skipped repro tests
     assert ast_check_repro_test("def test_empty():\n    assert True\n").verdict == PolicyVerdict.DENY
     assert ast_check_repro_test("import pytest\n@pytest.mark.skip\ndef test_s():\n    assert f() == 1\n").verdict == PolicyVerdict.DENY
+
+    # AST evasion hardening: import aliases, from-import, inline skip, per-scope assertion removal, `except: ...`
+    assert ast_check_source_patch("def f(x):\n    return x\n", "import os as o\ndef f(x):\n    o.system('id')\n    return x\n").verdict == PolicyVerdict.DENY
+    assert ast_check_source_patch("def f(x):\n    return x\n", "from os import system\ndef f(x):\n    system('id')\n    return x\n").verdict == PolicyVerdict.DENY
+    assert ast_check_source_patch(
+        "def a(x):\n    assert x > 0\n    return x\n",
+        "def a(x):\n    return x\ndef b():\n    assert 1\n",
+    ).rule_id == "AST_ASSERT_REMOVED"
+    assert ast_check_source_patch("def f(x):\n    return x\n", "def f(x):\n    try:\n        return int(x)\n    except Exception:\n        ...\n").rule_id == "AST_SILENCED_EXCEPT"
+    assert ast_check_repro_test("import pytest\ndef test_inline():\n    pytest.skip('nope')\n    assert f() == 1\n").rule_id == "REPRO_SKIP_FORBIDDEN"

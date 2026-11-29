@@ -118,6 +118,7 @@ class ExtractedTask(BaseModel):
     failing_symptom: str = Field(default="", max_length=1000)
     trust_level: TrustLevel = TrustLevel.UNTRUSTED
     is_quarantined: bool = False
+    injection_detected: bool = False
     security_alerts: list[SecurityAlert] = Field(default_factory=list)
 
     @field_validator("target_files")
@@ -125,8 +126,15 @@ class ExtractedTask(BaseModel):
     def validate_target_files(cls, files: list[str]) -> list[str]:
         cleaned: list[str] = []
         for path in files:
-            p = path.strip()
-            if not p or "://" in p or _UNSAFE_PATH_CHARS.search(p) or p.startswith("/") or ".." in p.split("/"):
+            p = path.strip().replace("\\", "/")
+            if (
+                not p
+                or "://" in p
+                or _UNSAFE_PATH_CHARS.search(p)
+                or p.startswith("/")
+                or (len(p) >= 2 and p[1] == ":")
+                or ".." in p.split("/")
+            ):
                 raise ValueError(f"Unsafe target file path in ExtractedTask: {path!r}")
             cleaned.append(p)
         return cleaned

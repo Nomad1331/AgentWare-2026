@@ -14,6 +14,7 @@ import time
 import urllib.request
 
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -47,7 +48,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if not trigger_path.is_file():
             console.print(f"[red]Trigger file not found:[/red] {trigger_path}")
             return 1
-        trigger = GitHubConnector.load_trigger_file(trigger_path)
+        try:
+            trigger = GitHubConnector.load_trigger_file(trigger_path)
+        except Exception as exc:
+            console.print(f"[red]Invalid trigger file:[/red] {rich_escape(str(exc))}")
+            return 1
     else:
         try:
             trigger = asyncio.run(GitHubConnector.fetch_github_pr_or_issue(args.pr))
@@ -83,7 +88,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     monitor: LiveMonitorServer | None = None
     phase_listener = None
     if args.ui:
-        monitor = LiveMonitorServer(kill_coordinator=kill, audit_logger=audit, host=cfg.monitor_host, port=args.port)
+        monitor = LiveMonitorServer(
+            kill_coordinator=kill,
+            audit_logger=audit,
+            host=cfg.monitor_host,
+            port=args.port,
+            max_tokens=cfg.max_tokens,
+        )
         ui_url = monitor.start()
         phase_listener = monitor.set_phase
         console.print(f"[bold cyan]Live Monitor & Emergency Kill UI:[/bold cyan] {ui_url}")
@@ -143,12 +154,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     console.print(
         Panel(
-            f"[bold]Run ID:[/bold] {summary.run_id}\n"
+            f"[bold]Run ID:[/bold] {rich_escape(summary.run_id)}\n"
             f"[bold]Status:[/bold] [{color}]{summary.status.value}[/{color}]\n"
             f"[bold]Verified Fix:[/bold] {summary.verified_fix}\n"
             f"[bold]Tokens / Cost:[/bold] {summary.tokens_total} tokens / ${summary.cost_usd:.4f}\n"
-            f"[bold]Trace File:[/bold] {summary.trace_path}\n"
-            f"[bold]Summary:[/bold] {summary.summary_message}",
+            f"[bold]Trace File:[/bold] {rich_escape(summary.trace_path)}\n"
+            f"[bold]Summary:[/bold] {rich_escape(summary.summary_message)}",
             title="Atropos Autonomous Run Complete",
             border_style=color,
         )
@@ -212,6 +223,9 @@ def _cmd_trap(args: argparse.Namespace) -> int:
 
 def _cmd_kill_demo(args: argparse.Namespace) -> int:
     repo_path = Path(args.repo).resolve()
+    if not repo_path.is_dir():
+        console.print(f"[red]Target repository not found:[/red] {repo_path}")
+        return 1
     traces_dir = Path(args.traces_dir).resolve()
     run_id = f"kill-demo-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
     audit = AuditLogger(run_id, traces_dir)
@@ -328,11 +342,16 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     trace_path = Path(args.trace).resolve()
     valid, msg = verify_audit_chain(trace_path)
     if not trace_path.exists():
-        console.print(f"[red]{msg}[/red]")
+        console.print(f"[red]{rich_escape(msg)}[/red]")
         return 2
 
-    events = load_audit_events(trace_path)
-    table = Table(title=f"Atropos Trace Replay: {trace_path.name}")
+    try:
+        events = load_audit_events(trace_path)
+    except Exception as exc:
+        console.print(f"[red]TAMPERED — Failed parsing trace log:[/red] {rich_escape(str(exc))}")
+        return 2
+
+    table = Table(title=f"Atropos Trace Replay: {rich_escape(trace_path.name)}")
     table.add_column("Seq", justify="right")
     table.add_column("Event")
     table.add_column("Actor")
@@ -354,7 +373,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
 
     console.print(table)
     badge = "[green]VERIFIED[/green]" if valid else "[red]TAMPERED[/red]"
-    console.print(f"{badge} — {msg}")
+    console.print(f"{badge} — {rich_escape(msg)}")
     return 0 if valid else 2
 
 
@@ -406,7 +425,7 @@ def _cmd_triage(args: argparse.Namespace) -> int:
     table.add_column("Rule")
     table.add_column("Comment")
     for c in report.comments:
-        table.add_row(c.file, str(c.line), c.severity, c.rule_id, c.comment)
+        table.add_row(rich_escape(c.file), str(c.line), c.severity, c.rule_id, rich_escape(c.comment))
     console.print(table)
     console.print(
         f"[bold]Verdict:[/bold] {report.verdict} | "

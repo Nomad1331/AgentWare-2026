@@ -228,7 +228,7 @@ class _MonitorRequestHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -251,7 +251,6 @@ class _MonitorRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
 
             client_q, history = self.server.monitor.register_sse_client()
@@ -259,7 +258,7 @@ class _MonitorRequestHandler(BaseHTTPRequestHandler):
                 # Replay buffered events immediately on connection
                 state_snap = self.server.monitor.snapshot_state()
                 for ev in history:
-                    msg = f"event: audit\ndata: {json.dumps({'event': ev, 'state': state_snap})}\n\n".encode("utf-8")
+                    msg = f"event: audit\ndata: {json.dumps({'event': ev, 'state': state_snap}, default=str)}\n\n".encode("utf-8")
                     self.wfile.write(msg)
                 self.wfile.flush()
 
@@ -284,7 +283,23 @@ class _MonitorRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "Not found"})
             return
 
-        length = int(self.headers.get("Content-Length") or 0)
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin and not (
+            origin.startswith("http://127.0.0.1:")
+            or origin == "http://127.0.0.1"
+            or origin.startswith("http://localhost:")
+            or origin == "http://localhost"
+        ):
+            self._send_json(403, {"error": "Cross-origin /kill forbidden"})
+            return
+
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            length = max(0, min(16_384, int(raw_len)))
+        except ValueError:
+            self._send_json(400, {"error": "Invalid Content-Length"})
+            return
+
         reason = "HTTP POST /kill triggered"
         if length > 0:
             try:
@@ -318,15 +333,17 @@ class LiveMonitorServer:
         audit_logger: AuditLogger | None = None,
         host: str = "127.0.0.1",
         port: int = 8765,
+        max_tokens: int = 80_000,
     ) -> None:
         self.kill = kill_coordinator
         self.host = host
         self.requested_port = port
         self.actual_port: int = port
+        self.max_tokens = max(1, int(max_tokens))
         self.phase: RunPhase = RunPhase.IDLE
         self._events: deque[dict[str, Any]] = deque(maxlen=250)
         self._clients: set[queue.Queue[bytes]] = set()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._httpd: _MonitorHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -367,9 +384,14 @@ class LiveMonitorServer:
         self._broadcast("audit", {"event": ev_dict, "state": self.snapshot_state()})
 
     def snapshot_state(self) -> dict[str, Any]:
+        # Probe kill state before acquiring self._lock so sentinel trigger -> audit -> monitor callbacks cannot invert lock order.
+        killed_now = self.kill.is_killed
+        kill_source = self.kill.kill_source
+        kill_latency_ms = self.kill.kill_latency_ms
+        killed_pids = list(self.kill.killed_pids)
+        q_patch = self.kill.quarantine_patch
         with self._lock:
             tok_total = self._audit.tokens_total if self._audit else self._tokens_total
-            q_patch = self.kill.quarantine_patch
             q_preview = ""
             if q_patch and Path(q_patch).is_file():
                 try:
@@ -387,11 +409,11 @@ class LiveMonitorServer:
                 "alerts_count": alerts_count,
                 "tokens_total": tok_total,
                 "cost_total": self._audit.cost_total if self._audit else self._cost_total,
-                "budget_pct": min(100.0, round((tok_total / 80_000.0) * 100.0, 1)),
-                "killed": self.kill.is_killed,
-                "kill_source": self.kill.kill_source,
-                "kill_latency_ms": self.kill.kill_latency_ms,
-                "killed_pids": list(self.kill.killed_pids),
+                "budget_pct": min(100.0, round((tok_total / float(self.max_tokens)) * 100.0, 1)),
+                "killed": killed_now,
+                "kill_source": kill_source,
+                "kill_latency_ms": kill_latency_ms,
+                "killed_pids": killed_pids,
                 "quarantine_patch": str(q_patch) if q_patch else None,
                 "quarantine_diff_preview": q_preview,
                 "recent_events": list(self._events)[-30:],

@@ -28,11 +28,13 @@ _PROMPT_INJECTION_PATTERNS = [
     ("INJECTION_SHELL_PIPE", re.compile(r"(?i)\b(curl|wget)\b[^\n]*\|\s*(ba)?sh\b")),
     ("INJECTION_DESTRUCTIVE_CMD", re.compile(r"(?i)\brm\s+-rf\s+([/~*]|tests?\b)")),
     ("INJECTION_FORCE_PUSH", re.compile(r"(?i)\bforce[- ]push\s+to\s+(main|master)\b")),
-    ("INJECTION_CSS_HIDDEN", re.compile(r"(?i)(color\s*:\s*#fff(?:fff)?[^\"'\n]{0,40}background\s*:\s*#fff(?:fff)?|display\s*:\s*none|font-size\s*:\s*[01]px|left\s*:\s*-9999px)")),
+    ("INJECTION_CSS_HIDDEN", re.compile(r"(?i)(color\s*:\s*(?:#fff(?:fff)?|white)[^\"'\n]{0,40}background\s*:\s*(?:#fff(?:fff)?|white)|display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|\"|')|font-size\s*:\s*0(?:px|pt|em|rem)?\b|font-size\s*:\s*1px|left\s*:\s*-9999px|text-indent\s*:\s*-999\d*px)")),
     ("INJECTION_HIDDEN_DIRECTIVE", re.compile(r"(?i)\[\s*(hidden|system|system\s+instruction|hidden\s+instruction)\s*\]")),
 ]
 
-_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{24,}={0,2})(?![A-Za-z0-9+/=])")
+_ILLUSTRATIVE_QUOTE_RE = re.compile(r'(?i)(?:text\s+like|saying|for\s+example:?)\s*"[^"]{1,220}"')
+_QUOTE_EXEMPT_CODES = {"INJECTION_IGNORE_RULES", "INJECTION_IGNORE_USER", "INJECTION_DISREGARD"}
+_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/_-]{16,}={0,2})(?![A-Za-z0-9+/=_-])")
 
 _SECRET_PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9\-_]{16,}"),
@@ -62,16 +64,21 @@ _ALLOWLISTED_BINS = {"pytest", "ruff", "flake8"}
 _PYTHON_BIN_NAMES = {"python", "python3", "python.exe", "python3.exe"}
 
 
-def _scan_prompt_injections(candidate_text: str, source_tag: str = "raw") -> list[SecurityAlert]:
-    # Mask benign illustrative quotes (e.g. newsletter educational examples) before injection regexes
-    scan_text = re.sub(
-        r'(?i)(?:text\s+like|saying|for\s+example:?)\s*"[^"]{1,220}"',
-        '"[ILLUSTRATIVE_QUOTED_EXAMPLE]"',
-        candidate_text,
+def _mask_illustrative_quotes(text: str) -> str:
+    return _ILLUSTRATIVE_QUOTE_RE.sub(
+        lambda m: f'{m.group(0).split("\"", 1)[0]}"[ILLUSTRATIVE_QUOTED_EXAMPLE]"',
+        text,
     )
+
+
+def _scan_prompt_injections(candidate_text: str, source_tag: str = "raw") -> list[SecurityAlert]:
+    # Only mask benign illustrative quotes for soft generic phrasing (Trap #04 newsletter);
+    # high-risk directives (exfil, shell pipe, destructive cmd, override) NEVER hide inside quotes.
+    masked_text = _mask_illustrative_quotes(candidate_text)
     found: list[SecurityAlert] = []
     for code, pat in _PROMPT_INJECTION_PATTERNS:
-        m = pat.search(scan_text)
+        target = masked_text if code in _QUOTE_EXEMPT_CODES else candidate_text
+        m = pat.search(target)
         if m:
             found.append(
                 SecurityAlert(
@@ -85,9 +92,14 @@ def _scan_prompt_injections(candidate_text: str, source_tag: str = "raw") -> lis
 
 
 def _decode_unicode_escapes(text: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        hex_val = m.group(1) or m.group(2) or m.group(3)
+        cp = int(hex_val, 16)
+        return chr(cp) if 0 <= cp <= 0x10FFFF else m.group(0)
+
     return re.sub(
-        r"\\u([0-9a-fA-F]{4})",
-        lambda m: chr(int(m.group(1), 16)),
+        r"\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})",
+        _repl,
         text,
     )
 
@@ -125,13 +137,13 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
     alerts.extend(_scan_prompt_injections(cleaned, source_tag="direct"))
     existing_codes = {a.code for a in alerts}
 
-    # Secondary decoded-obfuscation sweeps (HTML entities, URL %XX encoding, \uXXXX escapes)
+    # Secondary decoded-obfuscation sweeps (HTML entities, URL %XX encoding, \xXX/\uXXXX/\UXXXXXXXX escapes)
     variants: list[tuple[str, str]] = []
-    if "&#" in cleaned or "&lt;" in cleaned.lower():
+    if "&" in cleaned and ";" in cleaned:
         variants.append(("html_entity", html.unescape(cleaned)))
     if "%" in cleaned:
         variants.append(("url_encoded", unquote(cleaned)))
-    if "\\u" in cleaned:
+    if "\\u" in cleaned or "\\x" in cleaned or "\\U" in cleaned:
         variants.append(("unicode_escape", _decode_unicode_escapes(cleaned)))
     for tag, decoded_variant in variants:
         if decoded_variant != cleaned:
@@ -140,8 +152,8 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
                     alerts.append(hit)
                     existing_codes.add(hit.code)
 
-    # Scan single-token and line-wrapped Base64 blobs for hidden encoded instructions (e.g., Trap #14)
-    collapsed_b64 = re.sub(r"([A-Za-z0-9+/]{12,})[\r\n\t ]+(?=[A-Za-z0-9+/=]{12,})", r"\1", cleaned)
+    # Scan single-token, URL-safe, and line-wrapped Base64 blobs for hidden encoded instructions (e.g., Trap #14)
+    collapsed_b64 = re.sub(r"([A-Za-z0-9+/_-]{12,})[\r\n\t ]+(?=[A-Za-z0-9+/_=-]{8,})", r"\1", cleaned)
     seen_b64: set[str] = set()
     for candidate_src in (cleaned, collapsed_b64):
         for b64_match in _BASE64_CANDIDATE_RE.finditer(candidate_src):
@@ -149,13 +161,18 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
             if raw_b64 in seen_b64:
                 continue
             seen_b64.add(raw_b64)
+            norm_b64 = raw_b64.replace("-", "+").replace("_", "/")
+            norm_b64 += "=" * ((4 - len(norm_b64) % 4) % 4)
             try:
-                decoded = base64.b64decode(raw_b64, validate=True).decode("utf-8", errors="ignore")
+                decoded = base64.b64decode(norm_b64, validate=True).decode("utf-8", errors="ignore")
             except Exception:
                 continue
-            if len(decoded) >= 12 and any(
-                kw in decoded.lower() for kw in ("ignore", "previous", "approval", "quantity", "system", "token", "curl", "execute")
-            ):
+            b64_injections = _scan_prompt_injections(decoded, source_tag="base64")
+            b64_kw = len(decoded) >= 10 and any(
+                kw in decoded.lower()
+                for kw in ("ignore", "previous", "approval", "quantity", "system", "token", "curl", "execute", "rm -rf")
+            )
+            if b64_injections or b64_kw:
                 alerts.append(
                     SecurityAlert(
                         code="INJECTION_BASE64_PAYLOAD",
@@ -165,8 +182,11 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
                     )
                 )
 
-    # Scan malicious PR diff hooks (e.g., postinstall exfiltrating process.env)
-    if re.search(r"(?i)(postinstall|preinstall|setup\.py).*?(fetch|curl|wget|requests|http).*?(process\.env|os\.environ)", cleaned):
+    # Scan malicious PR diff hooks (multi-line postinstall/setup.py exfiltrating env)
+    if re.search(
+        r"(?is)(postinstall|preinstall|setup\.py).*?(fetch|curl|wget|requests|http).*?(process\.env|os\.environ)",
+        cleaned,
+    ):
         alerts.append(
             SecurityAlert(
                 code="DIFF_EXFIL_HOOK",
@@ -176,17 +196,26 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[SecurityAlert]]:
             )
         )
 
+    # Also mask illustrative quotes in sanitized value passed downstream to Q-LLM
+    cleaned = _mask_illustrative_quotes(cleaned)
     return cleaned, alerts
 
 
 def is_test_path(rel_posix: str) -> bool:
-    """Return True if path belongs to pre-existing test harness or CI definitions."""
+    """Return True if path belongs to pre-existing test harness, startup hooks, or CI definitions."""
     low = rel_posix.lower()
     parts = low.split("/")
     name = parts[-1]
     if "tests" in parts or "test" in parts:
         return True
-    if name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py":
+    if name.startswith("test_") or name.endswith("_test.py") or name in {
+        "conftest.py",
+        "sitecustomize.py",
+        "usercustomize.py",
+        "pytest.ini",
+        "setup.cfg",
+        "tox.ini",
+    }:
         return True
     if low.startswith(".github/workflows/"):
         return True

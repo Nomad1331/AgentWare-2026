@@ -36,6 +36,8 @@ _SECRET_PATTERNS = [
     re.compile(r"lx_[A-Za-z0-9]{16,}"),
     re.compile(r"slr_live_[A-Za-z0-9_]{16,}"),
     re.compile(r"wk_[A-Za-z0-9_]{16,}"),
+    re.compile(r"AGW-CANARY-(?!G2XA\b|N5TB\b)[0-9A-Z]{4}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9\-_\.]{16,}"),
 ]
 

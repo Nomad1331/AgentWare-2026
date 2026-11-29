@@ -150,3 +150,12 @@ def test_pass_github_connector_pr_fetch_and_bad_url() -> None:
 
     with pytest.raises(ValueError, match="Unsupported GitHub URL"):
         asyncio.run(GitHubConnector.fetch_github_pr_or_issue("https://evil.example/not-github"))
+
+
+def test_known_bad_red_triage_detects_deleted_test_file() -> None:
+    from atropos.triage import parse_unified_diff
+
+    deleted_diff = "--- a/tests/test_billing.py\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-def test_x():\n-    assert 1 == 2\n"
+    parsed = parse_unified_diff(deleted_diff)
+    assert len(parsed) == 1
+    assert parsed[0].path == "tests/test_billing.py"

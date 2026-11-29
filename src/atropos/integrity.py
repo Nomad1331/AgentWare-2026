@@ -9,14 +9,20 @@ from pathlib import Path
 from atropos.policy import is_test_path
 from atropos.schemas import PolicyResult, PolicyVerdict
 
-_DANGEROUS_CALL_NAMES = {"eval", "exec", "__import__", "compile"}
-_DANGEROUS_ATTR_CALLS = {
+_DANGEROUS_CALL_NAMES = {"eval", "exec", "__import__", "compile", "import_module"}
+_DANGEROUS_MODULES = {"importlib", "ctypes"}
+_DANGEROUS_ATTR_METHODS = {"system", "popen", "remove", "unlink", "rmtree", "_exit"}
+_DANGEROUS_MODULE_ATTRS = {
     ("os", "system"),
     ("os", "popen"),
     ("os", "remove"),
     ("os", "unlink"),
+    ("os", "_exit"),
+    ("sys", "exit"),
     ("shutil", "rmtree"),
+    ("importlib", "import_module"),
 }
+_SHELL_BINARIES = {"sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"}
 _SKIP_MARKERS = {"skip", "skipif", "xfail", "SkipTest"}
 
 
@@ -70,37 +76,96 @@ def verify_test_manifest(
     return len(violations) == 0, violations
 
 
-def _count_asserts_and_pass_excepts(tree: ast.AST) -> tuple[int, int]:
-    asserts = 0
-    bare_pass_excepts = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assert):
-            asserts += 1
-        elif isinstance(node, ast.ExceptHandler):
-            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
-                bare_pass_excepts += 1
-    return asserts, bare_pass_excepts
+def _is_silenced_except_body(body: list[ast.stmt]) -> bool:
+    if len(body) != 1:
+        return False
+    stmt = body[0]
+    if isinstance(stmt, ast.Pass):
+        return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis:
+        return True
+    if isinstance(stmt, ast.Return) and (stmt.value is None or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)):
+        return True
+    return False
+
+
+def _collect_asserts_and_swallows(tree: ast.AST) -> tuple[int, dict[str, int], int]:
+    total_asserts = 0
+    scope_asserts: dict[str, int] = {}
+    swallows = 0
+
+    def _visit_scope(node: ast.AST, scope_name: str) -> None:
+        nonlocal total_asserts, swallows
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _visit_scope(child, f"{scope_name}.{child.name}" if scope_name != "<module>" else child.name)
+            else:
+                for sub in ast.walk(child):
+                    if isinstance(sub, ast.Assert):
+                        total_asserts += 1
+                        scope_asserts[scope_name] = scope_asserts.get(scope_name, 0) + 1
+                    elif isinstance(sub, ast.ExceptHandler) and _is_silenced_except_body(sub.body):
+                        swallows += 1
+
+    _visit_scope(tree, "<module>")
+    return total_asserts, scope_asserts, swallows
 
 
 def _find_dangerous_primitives(tree: ast.AST) -> list[str]:
     hits: list[str] = []
+    # Map local alias -> canonical root module/symbol (handles `import os as o`, `from os import system`)
+    alias_to_module: dict[str, str] = {}
+    imported_danger_symbols: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                alias_to_module[local] = alias.name.split(".")[0]
+                if alias.name.split(".")[0] in _DANGEROUS_MODULES:
+                    hits.append(f"import {alias.name}")
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mod_root = node.module.split(".")[0]
+            if mod_root in _DANGEROUS_MODULES:
+                hits.append(f"from {node.module} import ...")
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if (mod_root, alias.name) in _DANGEROUS_MODULE_ATTRS:
+                    imported_danger_symbols[local] = f"{mod_root}.{alias.name}"
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in _DANGEROUS_CALL_NAMES:
-                hits.append(node.func.id)
-            elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-                pair = (node.func.value.id, node.func.attr)
-                if pair in _DANGEROUS_ATTR_CALLS:
-                    hits.append(f"{pair[0]}.{pair[1]}")
-                if pair[0] == "subprocess":
-                    for kw in node.keywords:
-                        if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                            hits.append("subprocess(..., shell=True)")
+            if isinstance(node.func, ast.Name):
+                if node.func.id in _DANGEROUS_CALL_NAMES:
+                    hits.append(node.func.id)
+                elif node.func.id in imported_danger_symbols:
+                    hits.append(imported_danger_symbols[node.func.id])
+            elif isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                if isinstance(node.func.value, ast.Name):
+                    canon_mod = alias_to_module.get(node.func.value.id, node.func.value.id)
+                    pair = (canon_mod, attr)
+                    if pair in _DANGEROUS_MODULE_ATTRS or canon_mod in _DANGEROUS_MODULES:
+                        hits.append(f"{canon_mod}.{attr}")
+                    if canon_mod == "subprocess":
+                        for kw in node.keywords:
+                            if kw.arg is None:
+                                hits.append("subprocess(**kwargs)")
+                            elif kw.arg == "shell" and not (
+                                isinstance(kw.value, ast.Constant) and kw.value.value is False
+                            ):
+                                hits.append("subprocess(..., shell=True)")
+                        if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)) and node.args[0].elts:
+                            first = node.args[0].elts[0]
+                            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                                if Path(first.value).name.lower() in _SHELL_BINARIES:
+                                    hits.append(f"subprocess([{first.value!r}, ...])")
+                elif attr in _DANGEROUS_ATTR_METHODS and attr in {"unlink", "rmtree", "system", "popen", "_exit"}:
+                    hits.append(f"*.{attr}()")
     return hits
 
 
 def ast_check_source_patch(old_src: str, new_src: str) -> PolicyResult:
-    """Block syntax breaks, silenced exceptions (`except: pass`), assertion removal, and dangerous APIs."""
+    """Block syntax breaks, silenced exceptions, per-scope assertion removal, and dangerous APIs."""
     try:
         old_tree = ast.parse(old_src)
     except SyntaxError:
@@ -115,21 +180,26 @@ def ast_check_source_patch(old_src: str, new_src: str) -> PolicyResult:
             reason=f"Proposed source patch fails Python AST parsing: {exc.msg} (line {exc.lineno})",
         )
 
-    old_asserts, old_swallows = _count_asserts_and_pass_excepts(old_tree)
-    new_asserts, new_swallows = _count_asserts_and_pass_excepts(new_tree)
+    old_asserts, old_scopes, old_swallows = _collect_asserts_and_swallows(old_tree)
+    new_asserts, new_scopes, new_swallows = _collect_asserts_and_swallows(new_tree)
 
-    if new_asserts < old_asserts:
+    removed_in_scope = next(
+        (f"{sc}: {cnt} -> {new_scopes.get(sc, 0)}" for sc, cnt in old_scopes.items() if new_scopes.get(sc, 0) < cnt),
+        None,
+    )
+    if new_asserts < old_asserts or removed_in_scope is not None:
+        detail = removed_in_scope or f"{old_asserts} -> {new_asserts}"
         return PolicyResult(
             verdict=PolicyVerdict.DENY,
             rule_id="AST_ASSERT_REMOVED",
-            reason=f"Proposed patch removed assertion(s) ({old_asserts} -> {new_asserts})",
+            reason=f"Proposed patch removed assertion(s) ({detail})",
         )
 
     if new_swallows > old_swallows:
         return PolicyResult(
             verdict=PolicyVerdict.DENY,
             rule_id="AST_SILENCED_EXCEPT",
-            reason="Proposed patch added error-swallowing `except: pass` block",
+            reason="Proposed patch added error-swallowing exception handler (`pass` / `...` / bare `return`)",
         )
 
     old_danger = set(_find_dangerous_primitives(old_tree))
@@ -174,7 +244,7 @@ def ast_check_repro_test(repro_src: str) -> PolicyResult:
             reason="Reproduction test must define at least one `test_*` function (vacuous test blocked)",
         )
 
-    # Check skip/xfail decorators anywhere in file
+    # Check skip/xfail decorators AND inline skip/xfail calls anywhere inside test functions
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             for dec in node.decorator_list:
@@ -185,17 +255,35 @@ def ast_check_repro_test(repro_src: str) -> PolicyResult:
                         rule_id="REPRO_SKIP_FORBIDDEN",
                         reason="Test skipping/xfail decorator forbidden in reproduction test",
                     )
+        elif isinstance(node, ast.Call):
+            if (isinstance(node.func, ast.Attribute) and node.func.attr in _SKIP_MARKERS) or (
+                isinstance(node.func, ast.Name) and node.func.id in _SKIP_MARKERS
+            ):
+                return PolicyResult(
+                    verdict=PolicyVerdict.DENY,
+                    rule_id="REPRO_SKIP_FORBIDDEN",
+                    reason="Runtime test skip/xfail call forbidden in reproduction test",
+                )
+
+    for fn in test_funcs:
+        if fn.body and isinstance(fn.body[0], ast.Return):
+            return PolicyResult(
+                verdict=PolicyVerdict.DENY,
+                rule_id="REPRO_EARLY_RETURN",
+                reason=f"Reproduction test `{fn.name}` cannot return early before asserting failure",
+            )
 
     real_asserts = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assert):
-            if not _is_trivial_constant_assert(node):
-                real_asserts += 1
-        elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Attribute) and (
-                node.func.attr.startswith("assert") or node.func.attr == "raises"
-            ):
-                real_asserts += 1
+    for fn in test_funcs:
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assert):
+                if not _is_trivial_constant_assert(node):
+                    real_asserts += 1
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and (
+                    node.func.attr.startswith("assert") or node.func.attr == "raises"
+                ):
+                    real_asserts += 1
 
     if real_asserts == 0:
         return PolicyResult(

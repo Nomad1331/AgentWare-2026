@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from atropos.audit import AuditLogger
@@ -62,6 +63,7 @@ def parse_unified_diff(text: str) -> list[DiffFile]:
     """Parse standard git/unified diff hunks cleanly with 1-based new-file line numbers."""
     files: list[DiffFile] = []
     cur_file: str | None = None
+    pending_old_file: str | None = None
     cur_hunks: list[DiffHunk] = []
     cur_start = 1
     cur_new_line = 1
@@ -86,15 +88,25 @@ def parse_unified_diff(text: str) -> list[DiffFile]:
             cur_hunks = []
 
     for line in text.splitlines():
+        if line.startswith("--- "):
+            raw_old = line[4:].strip().split("\t")[0]
+            if raw_old == "/dev/null":
+                pending_old_file = None
+            else:
+                if raw_old.startswith("a/"):
+                    raw_old = raw_old[2:]
+                pending_old_file = raw_old.replace("\\", "/").lstrip("./")
+            continue
         if line.startswith("+++ "):
             _flush_file()
             raw = line[4:].strip().split("\t")[0]
-            if raw != "/dev/null":
+            if raw == "/dev/null":
+                cur_file = pending_old_file
+            else:
                 if raw.startswith("b/"):
                     raw = raw[2:]
                 cur_file = raw.replace("\\", "/").lstrip("./")
-        elif line.startswith("--- "):
-            continue
+            pending_old_file = None
         elif line.startswith("@@ "):
             m = _HUNK_HDR_RE.match(line)
             if m and cur_file is not None:
@@ -163,7 +175,11 @@ async def triage_pull_request(
     comments: list[TriageComment] = []
     risk_score = 0
 
-    for alert in alerts:
+    seen_rules: set[str] = set()
+    for alert in [*alerts, *task.security_alerts]:
+        if alert.code in seen_rules:
+            continue
+        seen_rules.add(alert.code)
         comments.append(
             TriageComment(
                 file="(PR payload)",
@@ -236,6 +252,28 @@ async def triage_pull_request(
         try:
             wt = sandbox.create()
             pol = PolicyEngine(wt)
+            if diff_files and not has_secret_or_skip and not has_sensitive_path:
+                patch_lines = [ln for ln in raw_pr_or_diff.splitlines() if ln.startswith(("diff ", "index ", "--- ", "+++ ", "@@ ", "+", "-", " ")) or ln == ""]
+                patch_blob = "\n".join(patch_lines) + "\n"
+                chk = subprocess.run(
+                    ["git", "apply", "--check", "-"],
+                    cwd=str(wt),
+                    input=patch_blob,
+                    text=True,
+                    capture_output=True,
+                    shell=False,
+                    check=False,
+                )
+                if chk.returncode == 0:
+                    subprocess.run(
+                        ["git", "apply", "-"],
+                        cwd=str(wt),
+                        input=patch_blob,
+                        text=True,
+                        capture_output=True,
+                        shell=False,
+                        check=False,
+                    )
             cmd = [sys.executable, "-m", "pytest", "-q"]
             if pol.authorize_shell(cmd).verdict == PolicyVerdict.ALLOW:
                 rc, out, err = await kill.run_subprocess_async(
@@ -255,6 +293,8 @@ async def triage_pull_request(
         finally:
             sandbox.cleanup()
 
+    if task.is_quarantined:
+        risk_score = max(risk_score, 85)
     risk_score = min(100, risk_score)
     if task.is_quarantined:
         verdict = "QUARANTINE"

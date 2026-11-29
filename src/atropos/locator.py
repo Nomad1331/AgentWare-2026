@@ -221,7 +221,7 @@ class ASTFaultLocator:
                 try:
                     test_src = (root / frame.file).read_text(encoding="utf-8", errors="replace")
                     for n in nodes:
-                        if n.name in test_src:
+                        if re.search(rf"\b{re.escape(n.name)}\b", test_src):
                             candidate_symbols.append(n.name)
                             candidate_files.append(n.file)
                 except OSError:

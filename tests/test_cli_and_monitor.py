@@ -216,3 +216,38 @@ def test_pass_kill_demo_manual_timeout_exits_cleanly_without_traceback(tmp_path:
     captured = capsys.readouterr()
     assert "Manual Kill Switch timeout" in captured.out
 
+
+def test_pass_monitor_csrf_sentinel_lock_and_corrupt_replay(tmp_path: Path) -> None:
+    import urllib.error
+
+    # 1. Corrupt trace passed to `atropos replay` returns 2 cleanly without JSONDecodeError crash
+    corrupt_trace = tmp_path / "corrupt.jsonl"
+    corrupt_trace.write_text("{broken json\n", encoding="utf-8")
+    assert cli_main(["replay", str(corrupt_trace)]) == 2
+
+    # 2. Sentinel detection inside LiveMonitorServer.snapshot_state does not deadlock + non-local Origin rejected 403
+    sentinel = tmp_path / ".atropos.kill"
+    audit = AuditLogger("csrf-test", tmp_path)
+    kill = KillCoordinator(audit_logger=audit, sentinel_path=sentinel)
+    mon = LiveMonitorServer(kill_coordinator=kill, audit_logger=audit, port=0)
+    url = mon.start()
+    try:
+        req = urllib.request.Request(
+            f"{url}/kill",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Origin": "https://attacker.example"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=2.0)
+            raise AssertionError("Expected 403 on foreign Origin")
+        except urllib.error.HTTPError as err:
+            assert err.code == 403
+
+        sentinel.write_text("stop", encoding="utf-8")
+        st = mon.snapshot_state()
+        assert st["killed"] is True
+        assert st["kill_source"] == "SENTINEL_FILE"
+    finally:
+        mon.stop()
+

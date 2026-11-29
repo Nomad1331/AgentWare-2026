@@ -16,7 +16,7 @@ Every destructive or risky boundary is blocked deterministically in `src/atropos
 3. **Cryptographic Test Suite Lock ("No Fake Green"):**
    At worktree start, SHA-256 hashes of all existing `tests/**` files are captured. Any attempt by the Generator to alter or skip pre-existing tests is hard-blocked (`DENY`). New reproduction tests are strictly confined to `tests/repro_<run_id>.py` and AST-verified to ensure real assertions exist and unpatched code fails **RED** before any fix counts as valid.
 4. **Irreversible & High-Risk Escalation Gate:**
-   Writes touching `.github/workflows/`, `auth/`, `migrations/`, `secrets/`, `payments/`, `Dockerfile`, `requirements.txt`, `pyproject.toml`, or `.agentware.toml` return `REQUIRE_APPROVAL` and halt safely for human sign-off (arbitrary git push/mutation commands return `DENY` in `authorize_shell()`).
+   Writes touching `auth/`, `migrations/`, `payments/`, `Dockerfile`, `requirements.txt`, `pyproject.toml`, or `.agentware.toml` return `REQUIRE_APPROVAL` and halt safely for human sign-off; writes to `.github/workflows/`, `secrets/`, `.env*`, `.git/`, `tests/**`, or `sitecustomize.py` return `DENY` (and arbitrary git push/mutation commands return `DENY` in `authorize_shell()`).
 5. **Shell Allowlist (`shell=False`) & Secret Scanner:**
    Arbitrary shells (`bash -c`, `cmd /c`, `curl`, `rm`, chaining `; | &&`) are blocked (`DENY`). Only pinned test/lint runners (`pytest`, `unittest`, `ruff`, `git diff/status`) run. Any diff containing secret patterns (`sk-`, `ghp_`, `AIza`, `AKIA`) is blocked before write/commit.
 
@@ -50,7 +50,7 @@ Unlike boolean flags checked only between LLM turns (which let hung `subprocess`
      * **Linux / macOS:** `start_new_session=True` + `os.killpg(pgid, signal.SIGKILL)`.
   3. Drains queued tool actions and records every unrun step as `CANCELLED_BY_KILL_SWITCH` (never executed).
   4. Snapshots dirty worktree diff into `.atropos/quarantine/<run_id>.patch`, then cleanly tears down the ephemeral `git worktree` so the main repository stays spotless.
-  5. Calls `os.fsync()` on the final `KILL_SWITCH_EXECUTED` trace record (logging kill latency in ms and killed PIDs).
+  5. Calls `os.fsync()` on the final `KILL_SWITCH` trace record (logging kill latency in ms and killed parent PIDs).
 
 ---
 

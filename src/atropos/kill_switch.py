@@ -362,12 +362,27 @@ class KillCoordinator:
             self._active_sandbox = sandbox
 
         start = time.monotonic()
-        stdout_text = ""
-        stderr_text = ""
+        stdout_chunks: list[str] = []
+        stderr_chunks: list[str] = []
         exit_code = -1
 
+        def _drain(stream: Any, bucket: list[str]) -> None:
+            if stream is None:
+                return
+            try:
+                for chunk in iter(lambda: stream.read(4096), ""):
+                    bucket.append(chunk)
+            except (OSError, ValueError):
+                pass
+
+        out_thread: threading.Thread | None = None
+        err_thread: threading.Thread | None = None
         try:
             proc = sandbox.spawn(cmd, cwd=cwd, env=env)
+            out_thread = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks), daemon=True)
+            err_thread = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks), daemon=True)
+            out_thread.start()
+            err_thread.start()
             while True:
                 if self.is_killed:
                     sandbox.terminate_tree()
@@ -375,9 +390,6 @@ class KillCoordinator:
 
                 ret = proc.poll()
                 if ret is not None:
-                    out, err = proc.communicate(timeout=1.0)
-                    stdout_text = out or ""
-                    stderr_text = err or ""
                     exit_code = ret
                     break
 
@@ -387,12 +399,16 @@ class KillCoordinator:
 
                 time.sleep(0.02)
         finally:
+            if out_thread is not None:
+                out_thread.join(timeout=0.5)
+            if err_thread is not None:
+                err_thread.join(timeout=0.5)
             with self._lock:
                 if self._active_sandbox is sandbox:
                     self._active_sandbox = None
             sandbox.close()
 
-        return exit_code, stdout_text, stderr_text
+        return exit_code, "".join(stdout_chunks), "".join(stderr_chunks)
 
     async def run_subprocess_async(
         self,

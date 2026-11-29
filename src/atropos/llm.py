@@ -287,7 +287,11 @@ class LLMRouter:
                         errors.append(f"{spec.name} HTTP {http_resp.status_code}: {http_resp.text[:160]}")
                         break
 
-                    data = http_resp.json()
+                    try:
+                        data = http_resp.json()
+                    except ValueError as exc:
+                        errors.append(f"{spec.name} non-JSON response: {exc}")
+                        continue
                     choices = data.get("choices") or []
                     if not choices:
                         errors.append(f"{spec.name} empty choices")
