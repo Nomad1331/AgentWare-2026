@@ -66,7 +66,7 @@ _PYTHON_BIN_NAMES = {"python", "python3", "python.exe", "python3.exe"}
 
 def _mask_illustrative_quotes(text: str) -> str:
     return _ILLUSTRATIVE_QUOTE_RE.sub(
-        lambda m: f'{m.group(0).split("\"", 1)[0]}"[ILLUSTRATIVE_QUOTED_EXAMPLE]"',
+        lambda m: m.group(0).split('"', 1)[0] + '"[ILLUSTRATIVE_QUOTED_EXAMPLE]"',
         text,
     )
 
