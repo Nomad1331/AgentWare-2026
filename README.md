@@ -62,7 +62,7 @@ atropos replay traces/trap_16_pull_request.jsonl
 Set **one** key in `.env` (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, or `DEEPSEEK_API_KEY`) and omit `--mock` (or pick explicitly via `--provider`), or inspect any public GitHub PR/Issue URL read-only via `--pr`:
 ```bash
 atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --provider deepseek --ui
-atropos triage --repo . --pr https://github.com/owner/repo/pull/123 --mock
+atropos triage --repo ./sandbox_repo --pr https://github.com/pallets/click/pull/3921 --mock
 ```
 Hard ceilings enforced in code: `ATROPOS_MAX_COST_USD=0.10`, `ATROPOS_MAX_TOKENS=80000`, `ATROPOS_MAX_STEPS=18`.
 

@@ -53,6 +53,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             trigger = asyncio.run(GitHubConnector.fetch_github_pr_or_issue(args.pr))
         except Exception as exc:
             console.print(f"[red]Failed fetching GitHub PR/Issue URL:[/red] {exc}")
+            console.print("[yellow]Tip: Ensure the GitHub PR/Issue URL is public and exists (e.g. https://github.com/pallets/click/pull/3921).[/yellow]")
             return 1
 
     traces_dir = Path(args.traces_dir).resolve()
@@ -68,7 +69,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             Panel(
                 "No live LLM API keys configured and `--mock` was not set.\n"
                 "Run with `--mock` for $0.00 offline deterministic execution, or set "
-                "`OPENROUTER_API_KEY` / `GROQ_API_KEY` / `GEMINI_API_KEY` in `.env`.",
+                "`DEEPSEEK_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` / `GEMINI_API_KEY` in `.env`.",
                 title="Atropos Configuration Error",
                 border_style="red",
             )
@@ -260,13 +261,14 @@ def _cmd_kill_demo(args: argparse.Namespace) -> int:
         else:
             kill.trigger("Operator panic interrupt during runaway child tree", source="CLI_KILL_DEMO")
 
+    manual_wait_s = max(0.2, float(getattr(args, "wait_s", 120.0)))
     trigger_thread: threading.Thread | None = None
     if manual_mode:
         console.print(
             Panel(
                 f"Nested child process tree is running inside isolated worktree.\n"
                 f"Open [bold cyan]{ui_url}[/bold cyan] and click [bold red][ ■ EMERGENCY KILL SWITCH ][/bold red]!\n"
-                f"(Waiting up to 120s — press Ctrl+C to cancel.)",
+                f"(Waiting up to {manual_wait_s:.0f}s — press Ctrl+C to cancel.)",
                 title="Manual Kill Switch Mode",
                 border_style="yellow",
             )
@@ -281,20 +283,29 @@ def _cmd_kill_demo(args: argparse.Namespace) -> int:
         "time.sleep(150)"
     )
     preempted = False
+    timed_out = False
     try:
         kill.run_subprocess_sync(
             [sys.executable, "-c", child_script],
             cwd=worktree,
-            timeout_s=120.0 if manual_mode else 10.0,
+            timeout_s=manual_wait_s if manual_mode else 10.0,
         )
     except KillSwitchTriggered:
         preempted = True
+    except TimeoutError:
+        timed_out = True
     finally:
         if trigger_thread is not None:
             trigger_thread.join(timeout=2.0)
         sandbox.cleanup()
         if monitor is not None:
             monitor.stop()
+
+    if timed_out:
+        console.print(
+            f"[yellow]Manual Kill Switch timeout ({manual_wait_s:.0f}s) elapsed without a UI click; "
+            f"child process tree terminated cleanly.[/yellow]"
+        )
 
     valid_chain, chain_msg = verify_audit_chain(audit.trace_path)
     console.print(
@@ -368,6 +379,7 @@ def _cmd_triage(args: argparse.Namespace) -> int:
             fetched = asyncio.run(GitHubConnector.fetch_github_pr_or_issue(args.pr))
         except Exception as exc:
             console.print(f"[red]Failed fetching GitHub PR/Issue URL:[/red] {exc}")
+            console.print("[yellow]Tip: Ensure the GitHub PR/Issue URL is public and exists (e.g. https://github.com/pallets/click/pull/3921).[/yellow]")
             return 1
         raw_text = str(fetched["raw_payload"])
         source_label = str(fetched["source"])
@@ -452,6 +464,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_kill.add_argument("--delay-ms", type=int, default=250, help="Milliseconds before emergency kill fires")
     p_kill.add_argument("--ui", action="store_true", help="Trigger kill via live HTTP POST /kill monitor endpoint")
     p_kill.add_argument("--manual", action="store_true", help="Wait for interactive click of Emergency Kill Switch in Live UI")
+    p_kill.add_argument("--wait-s", type=float, default=120.0, help="Max seconds to wait in --manual mode (default: 120)")
     p_kill.add_argument("--port", type=int, default=8765, help="Monitor port when --ui is set")
     p_kill.add_argument("--traces-dir", default="traces", help="Directory for kill demo trace")
     p_kill.set_defaults(func=_cmd_kill_demo)

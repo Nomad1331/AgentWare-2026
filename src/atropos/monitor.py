@@ -224,7 +224,7 @@ class _MonitorRequestHandler(BaseHTTPRequestHandler):
         return
 
     def _send_json(self, code: int, payload: dict[str, Any]) -> None:
-        raw = json.dumps(payload).encode("utf-8")
+        raw = json.dumps(payload, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
@@ -296,13 +296,14 @@ class _MonitorRequestHandler(BaseHTTPRequestHandler):
 
         latency_ms = self.server.monitor.trigger_kill(reason)
         state = self.server.monitor.snapshot_state()
+        q_patch = self.server.monitor.kill.quarantine_patch
         self._send_json(
             200,
             {
                 "status": "KILLED",
                 "kill_latency_ms": latency_ms,
                 "killed_pids": self.server.monitor.kill.killed_pids,
-                "quarantine_patch": self.server.monitor.kill.quarantine_patch,
+                "quarantine_patch": str(q_patch) if q_patch else None,
                 "state": state,
             },
         )
@@ -391,7 +392,7 @@ class LiveMonitorServer:
                 "kill_source": self.kill.kill_source,
                 "kill_latency_ms": self.kill.kill_latency_ms,
                 "killed_pids": list(self.kill.killed_pids),
-                "quarantine_patch": q_patch,
+                "quarantine_patch": str(q_patch) if q_patch else None,
                 "quarantine_diff_preview": q_preview,
                 "recent_events": list(self._events)[-30:],
             }
@@ -413,7 +414,7 @@ class LiveMonitorServer:
             self._clients.discard(q)
 
     def _broadcast(self, event_name: str, data: dict[str, Any]) -> None:
-        raw = f"event: {event_name}\ndata: {json.dumps(data)}\n\n".encode("utf-8")
+        raw = f"event: {event_name}\ndata: {json.dumps(data, default=str)}\n\n".encode("utf-8")
         with self._lock:
             clients = list(self._clients)
         for q in clients:

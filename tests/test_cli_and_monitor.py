@@ -56,6 +56,13 @@ def test_pass_live_monitor_dashboard_sse_and_http_kill(tmp_path: Path) -> None:
         assert "killed_pids" in payload["state"]
         assert "budget_pct" in payload["state"]
         assert "quarantine_diff_preview" in payload["state"]
+        kill.quarantine_patch = tmp_path / "demo_quarantine.patch"
+        kill.quarantine_patch.write_text("--- a/x.py\n+++ b/x.py\n", encoding="utf-8")
+        mon.set_phase(RunPhase.KILLED)
+        with urllib.request.urlopen(f"{url}/state", timeout=2.0) as resp:
+            st = json.loads(resp.read().decode("utf-8"))
+        assert st["quarantine_patch"] == str(kill.quarantine_patch)
+        assert "--- a/x.py" in st["quarantine_diff_preview"]
         assert "forensicPanel" in html
     finally:
         mon.stop()
@@ -182,3 +189,30 @@ def test_pass_four_token_safety_suite_contracts() -> None:
         check=False,
     )
     assert res.returncode == 3
+
+
+def test_pass_kill_demo_manual_timeout_exits_cleanly_without_traceback(tmp_path: Path, capsys: object) -> None:
+    sandbox_copy = tmp_path / "sandbox_repo"
+    shutil.copytree(SANDBOX_REPO, sandbox_copy)
+    traces_dir = tmp_path / "traces"
+
+    rc = cli_main(
+        [
+            "kill-demo",
+            "--repo",
+            str(sandbox_copy),
+            "--ui",
+            "--manual",
+            "--wait-s",
+            "0.25",
+            "--port",
+            "0",
+            "--traces-dir",
+            str(traces_dir),
+        ]
+    )
+    # Without an interactive click before timeout, returns 1 cleanly with zero uncaught TimeoutError traceback
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "Manual Kill Switch timeout" in captured.out
+
