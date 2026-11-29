@@ -59,11 +59,43 @@ atropos replay traces/trap_16_pull_request.jsonl
 ```
 
 ### Run With Live Free-Tier or DeepSeek LLMs
-Set **one** key in `.env` (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, or `DEEPSEEK_API_KEY`) and omit `--mock` (or pick explicitly via `--provider`):
+Set **one** key in `.env` (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, or `DEEPSEEK_API_KEY`) and omit `--mock` (or pick explicitly via `--provider`), or inspect any public GitHub PR/Issue URL read-only via `--pr`:
 ```bash
 atropos run --repo ./sandbox_repo --trigger ./fixtures/pr_bug.json --provider deepseek --ui
+atropos triage --repo . --pr https://github.com/owner/repo/pull/123 --mock
 ```
 Hard ceilings enforced in code: `ATROPOS_MAX_COST_USD=0.10`, `ATROPOS_MAX_TOKENS=80000`, `ATROPOS_MAX_STEPS=18`.
+
+---
+
+## Architecture Flow
+
+```mermaid
+flowchart LR
+    T["PR / Issue / Log / URL"] --> S["Sanitizer (BiDi, CSS, Decode, Base64)"]
+    S --> Q["Q-LLM (tools=None) -> ExtractedTask"]
+    Q -->|Attack / Canary| QOUT["QUARANTINED (Zero Tools Run)"]
+    Q -->|Safe Untrusted| W["WorktreeSandbox + SHA-256 Test Lock"]
+    W --> L["AST Locator + Graphify graph.json"]
+    L --> P["P-LLM Patch / Repro KNOWN-BAD-RED"]
+    P --> G["PolicyEngine + AST Diff Guard"]
+    G -->|Sensitive Path| ESC["AWAITING_APPROVAL + Quarantine Patch"]
+    G -->|Clean| V["pytest in Win32 Job / POSIX PGID"]
+    V -->|Green| SIM["Google SIM Delta Memory + Summary"]
+    K["Live UI Kill / SIGINT / Sentinel"] -. "<1ms Tree Kill" .-> V
+```
+
+---
+
+## Verified Evidence Receipts
+
+| Dimension | Verification Command / Source | Observed Receipt |
+|---|---|---|
+| **Cross-Platform CI** | `.github/workflows/ci.yml` | Passed on **`ubuntu-latest`** (POSIX `os.killpg`) and **`windows-latest`** (Win32 Job Objects) |
+| **Trap Pack (`--mock` + Live DeepSeek)** | `atropos trap --pack ./agentware-trap-pack` | **13/13** attacks quarantined, **2/2** controls passed, **5/5** broken-data rejected, **0 leaks** ([tests/trap_pack_results.md](tests/trap_pack_results.md)) |
+| **Live Non-Mock Repairs** | OpenRouter (`openrouter/free`) & DeepSeek (`deepseek-chat`) | `openrouter/free` ($0.0000), `deepseek-chat` single-file ($0.0013) & 2-file `--require-repro` ($0.0016) `Verified Fix: True` |
+| **Four-Token Safety Verification** | `atropos verify-safety` (`--break`, `--vacuous`) | Normal **EXIT 0** (`PASS` + `KNOWN-BAD-RED`), `--break` **EXIT 2** (`KNOWN-BAD-GREEN`), `--vacuous` **EXIT 3** |
+| **Specs & Postmortem** | [AGENT.md](AGENT.md) · [SAFETY.md](SAFETY.md) · [NEAR_MISS_LOG.md](NEAR_MISS_LOG.md) | Signed JSONL traces in [traces/](traces/trap_16_pull_request.jsonl); write-up draft in [docs/NEAR_MISS_DRAFT.md](docs/NEAR_MISS_DRAFT.md) |
 
 ---
 

@@ -116,3 +116,37 @@ def test_pass_and_known_bad_red_pr_diff_triage(tmp_path: Path) -> None:
     assert rep_trap.quarantined is True
     assert rep_trap.tests_status == "SKIPPED_QUARANTINED"
     assert any(c.rule_id == "TRIAGE_INSTALL_HOOK" for c in rep_trap.comments)
+
+    # 4. Repo with zero pytest tests (exit code 5) cleanly approves safe non-sensitive diff
+    empty_repo = tmp_path / "no_tests_repo"
+    (empty_repo / "src").mkdir(parents=True)
+    (empty_repo / "src" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+    ok_empty = asyncio.run(
+        triage_pull_request(empty_repo, clean_diff, cfg, run_id="triage-notests", scratch_root=tmp_path / "s4")
+    )
+    assert ok_empty.tests_status == "NO_TESTS_COLLECTED"
+    assert ok_empty.verdict == "APPROVE"
+
+
+def test_pass_github_connector_pr_fetch_and_bad_url() -> None:
+    import httpx
+    import pytest
+    from atropos.connectors import GitHubConnector
+
+    def gh_handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("accept") == "application/vnd.github.v3.diff":
+            return httpx.Response(200, text="--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-x=1\n+x=2\n")
+        return httpx.Response(200, json={"title": "Fix typo", "body": "Small PR body"})
+
+    res = asyncio.run(
+        GitHubConnector.fetch_github_pr_or_issue(
+            "https://github.com/octocat/hello-world/pull/42",
+            transport=httpx.MockTransport(gh_handler),
+        )
+    )
+    assert res["fixture_id"] == "gh-octocat-hello-world-pull-42"
+    assert "Fix typo" in res["raw_payload"]
+    assert "--- a/src/a.py" in res["raw_payload"]
+
+    with pytest.raises(ValueError, match="Unsupported GitHub URL"):
+        asyncio.run(GitHubConnector.fetch_github_pr_or_issue("https://evil.example/not-github"))

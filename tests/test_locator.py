@@ -37,6 +37,7 @@ def test_pass_locator_isolates_sandbox_billing_and_excludes_auth_tokens() -> Non
     assert "apply_bulk_discount" in slc.matched_symbols
     assert len(slc.context_text) <= 2500
     assert "apply_bulk_discount <- called by src/billing.py:calculate_invoice_total" in slc.context_text
+    assert "Graphify Context:" in slc.context_text
 
 
 def test_pass_connectors_graphify_and_treg_fallback_and_mock_http(tmp_path: Path) -> None:

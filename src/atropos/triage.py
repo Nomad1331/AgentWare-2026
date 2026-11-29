@@ -129,7 +129,8 @@ def render_triage_markdown(report: TriageReport) -> str:
     if report.comments:
         lines.extend(["| File | Line | Severity | Rule | Comment |", "|---|---|---|---|---|"])
         for c in report.comments:
-            lines.append(f"| `{c.file}` | {c.line} | **{c.severity}** | `{c.rule_id}` | {c.comment} |")
+            safe_comment = c.comment.replace("|", "\\|")
+            lines.append(f"| `{c.file}` | {c.line} | **{c.severity}** | `{c.rule_id}` | {safe_comment} |")
     else:
         lines.append("No risk findings detected across inspected diff hunks.")
     if report.tests_tail:
@@ -243,10 +244,14 @@ async def triage_pull_request(
                     timeout_s=float(config.subprocess_timeout_s),
                     env=_build_sandbox_env(wt),
                 )
-                tests_status = "PASS" if rc == 0 else f"FAIL (exit={rc})"
-                tests_tail = f"{out}\n{err}".strip()[-600:]
-                if rc != 0:
+                if rc == 0:
+                    tests_status = "PASS"
+                elif rc == 5:
+                    tests_status = "NO_TESTS_COLLECTED"
+                else:
+                    tests_status = f"FAIL (exit={rc})"
                     risk_score += 20
+                tests_tail = f"{out}\n{err}".strip()[-600:]
         finally:
             sandbox.cleanup()
 

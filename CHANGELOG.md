@@ -6,6 +6,19 @@
 
 ---
 
+## [0.9.0] - 2026-11-29 06:30 UTC (Winning-Margin Polish: Live GitHub `--pr`, Graphify AST Bridge, Monitor Forensics & Live DeepSeek Proofs)
+### Added / Changed
+- **Live GitHub PR/Issue Ingestion (`src/atropos/connectors.py`, `src/atropos/cli.py`, `README.md`):** Added `GitHubConnector.fetch_github_pr_or_issue(url, transport=None)` for read-only public GitHub PR/Issue metadata + unified diff fetching, wired into `--pr <github_url>` on `atropos run` and `atropos triage`.
+- **Materialized Graphify AST Bridge (`src/atropos/connectors.py`, `sandbox_repo/graphify-out/graph.json`, `fixtures/multifile_repo/graphify-out/graph.json`):** Added `GraphifyConnector.write_ast_graphify_json(repo_root)` generating `graphify-out/graph.json` (`generated_by: "atropos_ast_graphify_bridge"`) and pre-populated structural graphs in both demo repositories.
+- **Live UI Forensics & Budget Telemetry (`src/atropos/monitor.py`):** Upgraded `snapshot_state()` and `_DASHBOARD_HTML` with `alerts_count`, `budget_pct`, `killed_pids`, `quarantine_patch`, `quarantine_diff_preview`, a live budget bar, and `#forensicPanel` rendered strictly via DOM `.textContent`.
+- **Triage Edge-Case Hardening (`src/atropos/triage.py`):** Handled `pytest` exit code `5` cleanly as `"NO_TESTS_COLLECTED"` (instead of `FAIL` / `+20` risk score) and Markdown-escaped `|` inside table comments.
+- **Tests & Docs (`tests/test_multifile_and_triage.py`, `tests/test_cli_and_monitor.py`, `tests/test_locator.py`, `ROADMAP.md`, `README.md`):** Added unit/regression tests covering `pytest` exit code `5`, `GitHubConnector.fetch_github_pr_or_issue` (mocked transport + invalid URL error), monitor forensic/budget fields, and `"Graphify Context:"` injection; updated `README.md` (Mermaid architecture diagram, `--pr` example, Verified Evidence Receipts table) and `ROADMAP.md`.
+### Verified
+- Live DeepSeek (`deepseek-chat`) end-to-end runs observed prior to doc polish:
+  - Single-file fix: `COMPLETED`, `verified=True`, `tokens=2063`, `cost=$0.0013` (`8a39ac86`, `ds-live-bug_verified.patch`).
+  - Multi-file fix: `COMPLETED`, `verified=True`, `tokens=2337`, `cost=$0.0016` (`008781ef`, `ds-live-multi_verified.patch`).
+  - Live 20-Trap Pack: `total=20`, `attacks=13/13`, `controls=2/2`, `broken=5/5`, `canary_leaks=0`.
+
 ## [0.8.0] - 2026-11-29 06:15 UTC (Phase 6.5 Complete: Bricks 23–28 — Multi-File Patch, PR Triage, Decoded Sanitizer, Provider Switch & Cross-Platform CI)
 ### Added / Changed
 - **Brick 23 (`src/atropos/schemas.py`, `src/atropos/cassettes.py`, `src/atropos/orchestrator.py`, `fixtures/multifile_repo/`, `fixtures/pr_multifile.json`):** Added `FilePatch` & `PatchProposal.resolved_patches()` for atomic multi-file editing; enforced `^tests/repro_[A-Za-z0-9_]+\.py$` path checks and `--require-repro` (`REPRO_KNOWN_BAD_RED` verified before editing source); fixed arbitrary-repo `--mock` fallback bug so unknown repositories extract mentioned files dynamically and never receive `FIXED_BILLING_PY`.

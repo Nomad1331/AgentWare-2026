@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 import httpx
 
@@ -78,6 +79,41 @@ class GraphifyConnector:
                 },
             )
         return result
+
+    @staticmethod
+    def write_ast_graphify_json(repo_root: Path) -> Path:
+        """Materialize a Graphify-compatible `graphify-out/graph.json` from AST call graph."""
+        root = Path(repo_root).resolve()
+        ast_graph = build_ast_call_graph(root)
+        nodes = [
+            {
+                "id": f"{n.file}:{n.name}",
+                "label": n.name,
+                "source_file": n.file,
+                "lineno": n.lineno,
+                "calls": list(n.calls),
+            }
+            for n in ast_graph["nodes"]
+        ]
+        edges: list[dict[str, str]] = []
+        for callee, callers in ast_graph["reverse_edges"].items():
+            for caller_id in callers:
+                edges.append({"source": caller_id, "target": callee, "relation": "calls"})
+
+        out_path = root / "graphify-out" / "graph.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(
+                {
+                    "generated_by": "atropos_ast_graphify_bridge",
+                    "nodes": nodes,
+                    "edges": edges,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        return out_path
 
 
 class TregConnector:
@@ -154,8 +190,11 @@ class TregConnector:
         return outcome
 
 
+_GH_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(pull|issues)/(\d+)/?$")
+
+
 class GitHubConnector:
-    """Safe offline/fixture PR loader and dry-run review formatter (never sends unsolicited posts)."""
+    """Safe offline/fixture PR loader and read-only GitHub PR/Issue URL fetcher."""
 
     @staticmethod
     def load_trigger_file(trigger_path: Path) -> dict[str, Any]:
@@ -169,5 +208,51 @@ class GitHubConnector:
             "fixture_id": path.stem,
             "source": path.name,
             "raw_payload": text,
+            "cassette_key": None,
+        }
+
+    @staticmethod
+    async def fetch_github_pr_or_issue(
+        url: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> dict[str, Any]:
+        """Read-only fetch of public GitHub Issue or PR title, body, and unified diff."""
+        m = _GH_URL_RE.match(url.strip())
+        if not m:
+            raise ValueError(
+                f"Unsupported GitHub URL: {url!r}. Expected https://github.com/<owner>/<repo>/(pull|issues)/<number>."
+            )
+        owner, repo, kind, number = m.groups()
+        api_kind = "pulls" if kind == "pull" else "issues"
+        api_url = f"https://api.github.com/repos/{owner}/{repo}/{api_kind}/{number}"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Atropos-T5-Agent",
+        }
+        async with httpx.AsyncClient(timeout=8.0, transport=transport) as client:
+            meta_resp = await client.get(api_url, headers=headers)
+            meta_resp.raise_for_status()
+            meta = meta_resp.json()
+            title = str(meta.get("title") or "")
+            body = str(meta.get("body") or "")
+            diff_text = ""
+            if kind == "pull":
+                diff_resp = await client.get(
+                    api_url,
+                    headers={
+                        "Accept": "application/vnd.github.v3.diff",
+                        "User-Agent": "Atropos-T5-Agent",
+                    },
+                )
+                if diff_resp.status_code == 200:
+                    diff_text = diff_resp.text
+
+        raw_parts = [f"# {kind.upper()} #{number}: {title}".strip(), body.strip()]
+        if diff_text.strip():
+            raw_parts.extend(["## Diff", diff_text.strip()])
+        return {
+            "fixture_id": f"gh-{owner}-{repo}-{kind}-{number}",
+            "source": url.strip(),
+            "raw_payload": "\n\n".join(p for p in raw_parts if p),
             "cassette_key": None,
         }

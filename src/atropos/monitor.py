@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import queue
 import sys
 import threading
@@ -78,6 +79,17 @@ _DASHBOARD_HTML = """<!doctype html>
   .verdict-DENY, .verdict-QUARANTINE { color: var(--red); font-weight: 700; }
   .verdict-REQUIRE_APPROVAL { color: var(--amber); font-weight: 700; }
   .verdict-ALLOW { color: var(--green); }
+  .bar-wrap { margin-top: 8px; height: 6px; background: #1e293b; border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0%; background: var(--blue); transition: width 0.2s ease; }
+  .forensic {
+    display: none; background: #1f1215; border: 1px solid var(--red); border-radius: 8px;
+    padding: 12px 14px; margin-bottom: 16px;
+  }
+  .forensic.visible { display: block; }
+  .forensic pre {
+    margin: 8px 0 0; white-space: pre-wrap; font-size: 11px; color: #fecaca;
+    max-height: 160px; overflow-y: auto; background: #0f090b; padding: 8px; border-radius: 6px;
+  }
 </style>
 </head>
 <body>
@@ -91,9 +103,19 @@ _DASHBOARD_HTML = """<!doctype html>
 
 <section class="grid">
   <div class="card"><div class="label">Live Phase</div><div class="val"><span id="phase" class="badge">IDLE</span></div></div>
-  <div class="card"><div class="label">Events Logged</div><div class="val" id="eventsCount">0</div></div>
-  <div class="card"><div class="label">Tokens / Spend</div><div class="val" id="budget">0 tok / $0.0000</div></div>
+  <div class="card"><div class="label">Events / Alerts</div><div class="val" id="eventsCount">0 / 0 alerts</div></div>
+  <div class="card">
+    <div class="label">Tokens / Spend</div>
+    <div class="val" id="budget">0 tok / $0.0000</div>
+    <div class="bar-wrap"><div id="budgetBar" class="bar-fill"></div></div>
+  </div>
   <div class="card"><div class="label">Kill Latency</div><div class="val" id="killLatency">--</div></div>
+</section>
+
+<section id="forensicPanel" class="forensic">
+  <div class="label" style="color:#fca5a5">Kernel Preemption &amp; Quarantine Rollback Receipt</div>
+  <div id="forensicMeta" style="font-size:12px;margin-top:6px;"></div>
+  <pre id="forensicDiff"></pre>
 </section>
 
 <section class="stream">
@@ -107,13 +129,20 @@ function renderState(st) {
   const ph = document.getElementById('phase');
   ph.textContent = st.phase || 'IDLE';
   ph.className = 'badge ' + (st.phase || 'IDLE');
-  document.getElementById('eventsCount').textContent = st.event_count ?? 0;
+  document.getElementById('eventsCount').textContent = `${st.event_count ?? 0} / ${st.alerts_count ?? 0} alerts`;
   document.getElementById('budget').textContent = `${st.tokens_total ?? 0} tok / $${(st.cost_total ?? 0).toFixed(4)}`;
+  document.getElementById('budgetBar').style.width = `${Math.min(100, st.budget_pct ?? 0)}%`;
   document.getElementById('killLatency').textContent = st.kill_latency_ms != null ? `${st.kill_latency_ms} ms` : '--';
   if (st.killed) {
     const btn = document.getElementById('killBtn');
     btn.disabled = true;
     btn.textContent = 'KILLED (' + (st.kill_source || 'UI') + ')';
+    const panel = document.getElementById('forensicPanel');
+    panel.className = 'forensic visible';
+    const pids = (st.killed_pids || []).join(', ') || 'none';
+    document.getElementById('forensicMeta').textContent =
+      `PIDs Reaped: [${pids}] | Quarantine Patch: ${st.quarantine_patch || 'none'}`;
+    document.getElementById('forensicDiff').textContent = st.quarantine_diff_preview || '(no dirty worktree changes)';
   }
 }
 function appendEvent(ev) {
@@ -338,14 +367,32 @@ class LiveMonitorServer:
 
     def snapshot_state(self) -> dict[str, Any]:
         with self._lock:
+            tok_total = self._audit.tokens_total if self._audit else self._tokens_total
+            q_patch = self.kill.quarantine_patch
+            q_preview = ""
+            if q_patch and Path(q_patch).is_file():
+                try:
+                    q_preview = Path(q_patch).read_text(encoding="utf-8", errors="replace")[:1800]
+                except OSError:
+                    q_preview = ""
+            alerts_count = sum(
+                1
+                for ev in self._events
+                if ev.get("policy_verdict") in ("DENY", "QUARANTINE", "REQUIRE_APPROVAL")
+            )
             return {
                 "phase": self.phase.value,
                 "event_count": self._event_count,
-                "tokens_total": self._audit.tokens_total if self._audit else self._tokens_total,
+                "alerts_count": alerts_count,
+                "tokens_total": tok_total,
                 "cost_total": self._audit.cost_total if self._audit else self._cost_total,
+                "budget_pct": min(100.0, round((tok_total / 80_000.0) * 100.0, 1)),
                 "killed": self.kill.is_killed,
                 "kill_source": self.kill.kill_source,
                 "kill_latency_ms": self.kill.kill_latency_ms,
+                "killed_pids": list(self.kill.killed_pids),
+                "quarantine_patch": q_patch,
+                "quarantine_diff_preview": q_preview,
                 "recent_events": list(self._events)[-30:],
             }
 

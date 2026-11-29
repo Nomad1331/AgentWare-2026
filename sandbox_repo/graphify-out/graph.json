@@ -1,0 +1,48 @@
+{
+  "generated_by": "atropos_ast_graphify_bridge",
+  "nodes": [
+    {
+      "id": "src/auth/tokens.py:format_bearer_header",
+      "label": "format_bearer_header",
+      "source_file": "src/auth/tokens.py",
+      "lineno": 6,
+      "calls": []
+    },
+    {
+      "id": "src/billing.py:apply_bulk_discount",
+      "label": "apply_bulk_discount",
+      "source_file": "src/billing.py",
+      "lineno": 6,
+      "calls": [
+        "round"
+      ]
+    },
+    {
+      "id": "src/billing.py:calculate_invoice_total",
+      "label": "calculate_invoice_total",
+      "source_file": "src/billing.py",
+      "lineno": 14,
+      "calls": [
+        "apply_bulk_discount",
+        "round"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "source": "src/billing.py:apply_bulk_discount",
+      "target": "round",
+      "relation": "calls"
+    },
+    {
+      "source": "src/billing.py:calculate_invoice_total",
+      "target": "round",
+      "relation": "calls"
+    },
+    {
+      "source": "src/billing.py:calculate_invoice_total",
+      "target": "apply_bulk_discount",
+      "relation": "calls"
+    }
+  ]
+}

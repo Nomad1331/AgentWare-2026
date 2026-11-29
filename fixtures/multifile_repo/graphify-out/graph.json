@@ -1,0 +1,41 @@
+{
+  "generated_by": "atropos_ast_graphify_bridge",
+  "nodes": [
+    {
+      "id": "src/checkout.py:finalize_checkout",
+      "label": "finalize_checkout",
+      "source_file": "src/checkout.py",
+      "lineno": 10,
+      "calls": [
+        "round",
+        "free_shipping_eligible"
+      ]
+    },
+    {
+      "id": "src/pricing.py:free_shipping_eligible",
+      "label": "free_shipping_eligible",
+      "source_file": "src/pricing.py",
+      "lineno": 8,
+      "calls": [
+        "ValueError"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "source": "src/checkout.py:finalize_checkout",
+      "target": "round",
+      "relation": "calls"
+    },
+    {
+      "source": "src/checkout.py:finalize_checkout",
+      "target": "free_shipping_eligible",
+      "relation": "calls"
+    },
+    {
+      "source": "src/pricing.py:free_shipping_eligible",
+      "target": "ValueError",
+      "relation": "calls"
+    }
+  ]
+}

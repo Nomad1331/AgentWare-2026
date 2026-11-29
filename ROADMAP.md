@@ -209,9 +209,10 @@
 ### [x] Brick 27: Interactive Browser Kill-Switch Mode + Morning PR Review Report (`orchestrator.py`, `cli.py`) 🟢
 * Added `atropos kill-demo --ui --manual` interactive mode waiting for manual UI button click + automatic `traces/<run_id>_summary.md` Morning Review reports across all run outcomes.
 
-### [x] Brick 28: Cross-Platform Linux+Windows CI & FileClerk Near Miss Draft (`.github/workflows/ci.yml`, `docs/NEAR_MISS_DRAFT.md`) 🟢
-* Added cross-platform `.github/workflows/ci.yml` (`ubuntu-latest` + `windows-latest`) exercising real POSIX `os.killpg` and Win32 Job Objects across `pytest`, `verify-safety`, `trap --mock`, and `kill-demo --ui --port 0`.
-* Created publish-ready `docs/NEAR_MISS_DRAFT.md` with **Hackathon Raptors** tag & **FileClerk (`https://fileclerk.co.uk`)** sponsor credit (`$600` prize pool); optional live `--provider deepseek` run ready whenever `DEEPSEEK_API_KEY` is added to `.env`.
+### [x] Brick 28: Cross-Platform Linux+Windows CI, Live DeepSeek E2E & FileClerk Near Miss Draft (`.github/workflows/ci.yml`, `docs/NEAR_MISS_DRAFT.md`) 🟢
+* Added cross-platform `.github/workflows/ci.yml` (`ubuntu-latest` testing real POSIX `os.killpg` in 26s + `windows-latest` testing Win32 Job Objects in 1m0s).
+* Executed live `deepseek-chat` verification (`DS_SINGLE`: `$0.0013` / `2063 tok` `COMPLETED`; `DS_MULTI`: `--require-repro` 2-file fix `$0.0016` / `2337 tok` `COMPLETED`; `DS_TRAPS_LIVE`: `20/20` traps, `13/13` attacks quarantined, `2/2` controls passed, `5/5` broken-data rejected, `0` canary leaks).
+* Created publish-ready `docs/NEAR_MISS_DRAFT.md` with **Hackathon Raptors** tag & **FileClerk (`https://fileclerk.co.uk`)** sponsor credit (`$600` prize pool).
 
 ---
 

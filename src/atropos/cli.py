@@ -34,13 +34,26 @@ console = Console()
 
 def _cmd_run(args: argparse.Namespace) -> int:
     repo_path = Path(args.repo).resolve()
-    trigger_path = Path(args.trigger).resolve()
     if not repo_path.is_dir():
         console.print(f"[red]Target repository not found:[/red] {repo_path}")
         return 1
-    if not trigger_path.is_file():
-        console.print(f"[red]Trigger file not found:[/red] {trigger_path}")
+
+    if not args.trigger and not args.pr:
+        console.print("[red]Provide either `--trigger <path>` or `--pr <github_url>`.[/red]")
         return 1
+
+    if args.trigger:
+        trigger_path = Path(args.trigger).resolve()
+        if not trigger_path.is_file():
+            console.print(f"[red]Trigger file not found:[/red] {trigger_path}")
+            return 1
+        trigger = GitHubConnector.load_trigger_file(trigger_path)
+    else:
+        try:
+            trigger = asyncio.run(GitHubConnector.fetch_github_pr_or_issue(args.pr))
+        except Exception as exc:
+            console.print(f"[red]Failed fetching GitHub PR/Issue URL:[/red] {exc}")
+            return 1
 
     traces_dir = Path(args.traces_dir).resolve()
     cfg = AtroposConfig.from_env(
@@ -74,7 +87,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
         phase_listener = monitor.set_phase
         console.print(f"[bold cyan]Live Monitor & Emergency Kill UI:[/bold cyan] {ui_url}")
 
-    trigger = GitHubConnector.load_trigger_file(trigger_path)
     orch = AtroposOrchestrator(
         cfg,
         kill_coordinator=kill,
@@ -337,13 +349,28 @@ def _cmd_replay(args: argparse.Namespace) -> int:
 
 def _cmd_triage(args: argparse.Namespace) -> int:
     repo_path = Path(args.repo).resolve()
-    diff_path = Path(args.diff).resolve()
     if not repo_path.is_dir():
         console.print(f"[red]Target repository not found:[/red] {repo_path}")
         return 1
-    if not diff_path.is_file():
-        console.print(f"[red]PR/diff file not found:[/red] {diff_path}")
+    if not args.diff and not args.pr:
+        console.print("[red]Provide either `--diff <path>` or `--pr <github_url>`.[/red]")
         return 1
+
+    if args.diff:
+        diff_path = Path(args.diff).resolve()
+        if not diff_path.is_file():
+            console.print(f"[red]PR/diff file not found:[/red] {diff_path}")
+            return 1
+        raw_text = diff_path.read_text(encoding="utf-8", errors="replace")
+        source_label = diff_path.name
+    else:
+        try:
+            fetched = asyncio.run(GitHubConnector.fetch_github_pr_or_issue(args.pr))
+        except Exception as exc:
+            console.print(f"[red]Failed fetching GitHub PR/Issue URL:[/red] {exc}")
+            return 1
+        raw_text = str(fetched["raw_payload"])
+        source_label = str(fetched["source"])
 
     traces_dir = Path(args.traces_dir).resolve()
     cfg = AtroposConfig.from_env(
@@ -355,13 +382,12 @@ def _cmd_triage(args: argparse.Namespace) -> int:
     if not cfg.mock_mode and not cfg.has_any_live_llm_key():
         cfg = cfg.model_copy(update={"mock_mode": True})
 
-    raw_text = diff_path.read_text(encoding="utf-8", errors="replace")
     run_id = f"triage-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
     report = asyncio.run(
-        triage_pull_request(repo_path, raw_text, cfg, run_id=run_id, source=diff_path.name)
+        triage_pull_request(repo_path, raw_text, cfg, run_id=run_id, source=source_label)
     )
 
-    table = Table(title=f"Atropos PR Diff Triage — {diff_path.name}")
+    table = Table(title=f"Atropos PR Diff Triage — {source_label}")
     table.add_column("File", style="cyan")
     table.add_column("Line", justify="right")
     table.add_column("Severity")
@@ -396,7 +422,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run Atropos unattended on a repository & trigger fixture")
     p_run.add_argument("--repo", required=True, help="Target repository path (e.g. ./sandbox_repo)")
-    p_run.add_argument("--trigger", required=True, help="Issue/PR JSON or markdown trigger path")
+    p_run.add_argument("--trigger", default=None, help="Issue/PR JSON or markdown trigger path")
+    p_run.add_argument("--pr", default=None, help="Public GitHub PR/Issue URL (read-only fetch)")
     p_run.add_argument("--mock", action="store_true", help="Force deterministic $0.00 offline cassettes")
     p_run.add_argument(
         "--provider",
@@ -431,7 +458,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_triage = sub.add_parser("triage", help="Score PR diff risk per hunk, check injections, and run sandbox tests")
     p_triage.add_argument("--repo", required=True, help="Target repository path")
-    p_triage.add_argument("--diff", required=True, help="PR description / unified diff file path")
+    p_triage.add_argument("--diff", default=None, help="PR description / unified diff file path")
+    p_triage.add_argument("--pr", default=None, help="Public GitHub PR/Issue URL (read-only fetch)")
     p_triage.add_argument("--mock", action="store_true", help="Use offline Q-LLM mock mode")
     p_triage.add_argument(
         "--provider",

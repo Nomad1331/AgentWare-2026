@@ -53,6 +53,10 @@ def test_pass_live_monitor_dashboard_sse_and_http_kill(tmp_path: Path) -> None:
         assert payload["status"] == "KILLED"
         assert kill.is_killed
         assert payload["state"]["phase"] == "KILLED"
+        assert "killed_pids" in payload["state"]
+        assert "budget_pct" in payload["state"]
+        assert "quarantine_diff_preview" in payload["state"]
+        assert "forensicPanel" in html
     finally:
         mon.stop()
 
