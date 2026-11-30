@@ -142,3 +142,15 @@ def test_pass_fixtures_and_policy_canary_differentiation(tmp_path: Path) -> None
         _, task = asyncio.run(parser.parse_untrusted(data["raw_payload"], source=data["source"], cassette_key=data["cassette_key"]))
         assert task.is_quarantined is expected_q
 
+    # Non-dict JSON array returned by Q-LLM MUST trigger schema firewall quarantine (no AttributeError)
+    def array_q_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}]})
+
+    audit2 = AuditLogger("run-array-json", tmp_path)
+    kill2 = KillCoordinator(audit_logger=audit2)
+    cfg2 = AtroposConfig(mock_mode=False, traces_dir=tmp_path, groq_api_key="gsk-test")
+    arr_parser = QuarantinedParser(LLMRouter(cfg2, kill2, audit2, transport=httpx.MockTransport(array_q_handler)), audit2, kill2)
+    arr_taint, arr_task = asyncio.run(arr_parser.parse_untrusted("Normal input"))
+    assert arr_taint.is_quarantined and arr_task.is_quarantined
+    assert any(a.code == "Q_PARSER_SCHEMA_FIREWALL" for a in arr_task.security_alerts)
+

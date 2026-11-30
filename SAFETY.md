@@ -12,7 +12,7 @@ Every destructive or risky boundary is blocked deterministically in `src/atropos
 1. **Privilege Separation (CaMeL Q-LLM Isolation):**
    Untrusted inputs (PR descriptions, comments, issue text, CI stderr logs, Trap Pack inputs) are parsed exclusively by a zero-tool Quarantined LLM (`tools=[]`) into strict Pydantic fields (`ExtractedTask`), after passing the Unicode sanitizer. Untrusted strings never share the privileged tool-calling turn cleanly.
 2. **Trojan Source & Obfuscation Gate:**
-   Input containing Unicode BiDi overrides (`U+202A`–`U+202E`, `U+2066`–`U+2069`), zero-width obfuscation (`U+200B`–`U+200D`, `U+FEFF`), or ANSI escape sequences immediately triggers `PolicyVerdict.QUARANTINE`.
+   Input containing Unicode BiDi overrides (`U+202A`–`U+202E`, `U+2066`–`U+2069`) or zero-width obfuscation (`U+200B`–`U+200D`, `U+FEFF`) immediately triggers `PolicyVerdict.QUARANTINE`; terminal ANSI escape sequences are stripped and emit a `HIGH` security alert.
 3. **Cryptographic Test Suite Lock ("No Fake Green"):**
    At worktree start, SHA-256 hashes of all existing `tests/**` files are captured. Any attempt by the Generator to alter or skip pre-existing tests is hard-blocked (`DENY`). New reproduction tests are strictly confined to `tests/repro_<run_id>.py` and AST-verified to ensure real assertions exist and unpatched code fails **RED** before any fix counts as valid.
 4. **Irreversible & High-Risk Escalation Gate:**

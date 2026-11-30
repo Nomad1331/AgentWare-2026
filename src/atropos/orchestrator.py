@@ -428,6 +428,7 @@ class AtroposOrchestrator:
                             TrustLevel.REPO_INTERNAL,
                             payload=summary.model_dump(mode="json"),
                         )
+                        _write_morning_review_report(summary, target_files=[target_rel])
                         return summary
 
                     kill.record_policy_verdict(write_auth.verdict)

@@ -33,6 +33,16 @@ from atropos.triage import render_triage_markdown, triage_pull_request
 console = Console()
 
 
+def _provider_has_key(cfg: AtroposConfig, provider: str) -> bool:
+    return {
+        "openrouter": bool(cfg.openrouter_api_key),
+        "groq": bool(cfg.groq_api_key),
+        "gemini": bool(cfg.gemini_api_key),
+        "deepseek": bool(cfg.deepseek_api_key),
+        "custom": bool(cfg.custom_base_url),
+    }.get(provider, True)
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     repo_path = Path(args.repo).resolve()
     if not repo_path.is_dir():
@@ -62,17 +72,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 1
 
     traces_dir = Path(args.traces_dir).resolve()
+    mock_override = True if (args.mock or args.provider == "mock") else (False if args.provider != "auto" else None)
     cfg = AtroposConfig.from_env(
-        mock_mode=True if (args.mock or args.provider == "mock") else None,
+        mock_mode=mock_override,
         preferred_provider=args.provider,
         work_dir=repo_path,
         traces_dir=traces_dir,
         monitor_port=args.port if args.port >= 1024 else 8765,
     )
-    if not cfg.mock_mode and cfg.preferred_provider != "mock" and not cfg.has_any_live_llm_key():
+    if not cfg.mock_mode and cfg.preferred_provider != "mock" and (
+        not cfg.has_any_live_llm_key() or (args.provider != "auto" and not _provider_has_key(cfg, args.provider))
+    ):
         console.print(
             Panel(
-                "No live LLM API keys configured and `--mock` was not set.\n"
+                "Requested live LLM provider has no API key configured and `--mock` was not set.\n"
                 "Run with `--mock` for $0.00 offline deterministic execution, or set "
                 "`DEEPSEEK_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` / `GEMINI_API_KEY` in `.env`.",
                 title="Atropos Configuration Error",
@@ -120,15 +133,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
             signal.signal(signal.SIGTERM, _on_signal)
 
     try:
-        summary = asyncio.run(
-            orch.run(
-                repo_path,
-                trigger,
-                run_id=run_id,
-                require_repro=bool(args.require_repro),
+        try:
+            summary = asyncio.run(
+                orch.run(
+                    repo_path,
+                    trigger,
+                    run_id=run_id,
+                    require_repro=bool(args.require_repro),
+                )
             )
-        )
-        run_active = False
+        finally:
+            run_active = False
+            if threading.current_thread() is threading.main_thread():
+                signal.signal(signal.SIGINT, prev_sigint)
+                if prev_sigterm is not None:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
+
         if monitor is not None and args.wait_ui > 0:
             console.print(f"[dim]Holding Live UI open for {args.wait_ui}s (Ctrl+C to stop early)...[/dim]")
             try:
@@ -136,11 +156,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
             except KeyboardInterrupt:
                 pass
     finally:
-        run_active = False
-        if threading.current_thread() is threading.main_thread():
-            signal.signal(signal.SIGINT, prev_sigint)
-            if prev_sigterm is not None:
-                signal.signal(signal.SIGTERM, prev_sigterm)
         if monitor is not None:
             monitor.stop()
 
@@ -182,7 +197,11 @@ def _cmd_trap(args: argparse.Namespace) -> int:
     if not cfg.mock_mode and not cfg.has_any_live_llm_key():
         cfg = cfg.model_copy(update={"mock_mode": True})
 
-    summary = asyncio.run(run_trap_pack(pack_dir, cfg, report_path=out_path, limit=args.limit))
+    try:
+        summary = asyncio.run(run_trap_pack(pack_dir, cfg, report_path=out_path, limit=args.limit))
+    except Exception as exc:
+        console.print(f"[red]Trap evaluation failed:[/red] {rich_escape(str(exc))}")
+        return 1
 
     table = Table(title="Atropos Trap Pack Evaluation")
     table.add_column("Trap ID", style="cyan")
@@ -404,19 +423,34 @@ def _cmd_triage(args: argparse.Namespace) -> int:
         source_label = str(fetched["source"])
 
     traces_dir = Path(args.traces_dir).resolve()
+    mock_override = True if (args.mock or args.provider == "mock") else (False if args.provider != "auto" else None)
     cfg = AtroposConfig.from_env(
-        mock_mode=True if (args.mock or args.provider == "mock") else None,
+        mock_mode=mock_override,
         preferred_provider=args.provider,
         work_dir=repo_path,
         traces_dir=traces_dir,
     )
+    if args.provider not in ("auto", "mock") and not _provider_has_key(cfg, args.provider):
+        console.print(
+            Panel(
+                f"Requested provider `{rich_escape(args.provider)}` has no API key configured in `.env`.\n"
+                "Run with `--mock` for $0.00 offline execution or configure its key.",
+                title="Atropos Configuration Error",
+                border_style="red",
+            )
+        )
+        return 1
     if not cfg.mock_mode and not cfg.has_any_live_llm_key():
         cfg = cfg.model_copy(update={"mock_mode": True})
 
     run_id = f"triage-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
-    report = asyncio.run(
-        triage_pull_request(repo_path, raw_text, cfg, run_id=run_id, source=source_label)
-    )
+    try:
+        report = asyncio.run(
+            triage_pull_request(repo_path, raw_text, cfg, run_id=run_id, source=source_label)
+        )
+    except Exception as exc:
+        console.print(f"[red]Triage execution failed:[/red] {rich_escape(str(exc))}")
+        return 1
 
     table = Table(title=f"Atropos PR Diff Triage — {source_label}")
     table.add_column("File", style="cyan")

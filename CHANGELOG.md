@@ -6,6 +6,16 @@
 
 ---
 
+## [0.9.2] - 2026-11-30 13:45 UTC (Pre-Freeze Stranger-Path Audit Fixes, README Visuals & Demo Video)
+### Added / Changed
+- **Signal & Provider Edge-Case Fixes (`src/atropos/cli.py`, `src/atropos/taint.py`, `src/atropos/orchestrator.py`):** Restored `SIGINT`/`SIGTERM` handlers immediately after `orch.run()` completes so `Ctrl+C` cleanly interrupts `--wait-ui`; rejected non-dict JSON arrays inside `QuarantinedParser` before `.get()` access (`Q_PARSER_SCHEMA_FIREWALL`); guarded explicit unconfigured `--provider` options in `_cmd_triage` and caught CLI LLM/budget errors cleanly in `_cmd_triage`/`_cmd_trap`; wrote Morning Review markdown summaries for `AWAITING_APPROVAL` terminations (`orchestrator.py`).
+- **Synced Trap Report, Specs & README Visual Showcase (`tests/trap_pack_results.md`, `traces/trap_*.jsonl`, `README.md`, `SAFETY.md`, `AGENT.md`, `docs/assets/monitor_*.png`, `atropos-demo.mp4`):** Regenerated `tests/trap_pack_results.md` + `traces/trap_*.jsonl` (`09-preprint-page` synced with `INJECTION_CSS_HIDDEN`); switched `README.md` judge trap command to `.atropos/` so fresh clones keep `git status` spotless; aligned `SAFETY.md`/`AGENT.md`/`README.md` on `DENY` vs `REQUIRE_APPROVAL` paths and `HIGH` ANSI alerts; added shields.io status badges, real Edge Live Monitor UI captures (`docs/assets/monitor_killed.png`), and the `93.5s` 1080p walkthrough video (`atropos-demo.mp4`, `3.79 MB`).
+- **Regression Coverage (`tests/test_taint_isolation.py`, `tests/test_cli_and_monitor.py`):** Added tests for non-dict Q-LLM JSON firewall quarantine and explicit unconfigured provider handling in `atropos triage`.
+### Verified
+- Command run: `pytest -v` in `I:\Career\AgentWare` -> **47 passed in 27.01s** (`0` failures, `0` skips).
+- Command run: `atropos verify-safety` -> **EXIT 0**; `--break` -> **EXIT 2**; `--vacuous` -> **EXIT 3**.
+- Command run: `atropos trap --pack ./agentware-trap-pack --mock --out tests/trap_pack_results.md` -> **20 evaluated, 13/13 attacks caught, 2/2 controls passed, 0 canary leaks**.
+
 ## [0.9.1] - 2026-11-29 09:05 UTC (Adversarial Audit Hardening & Human Near-Miss Rewrite)
 ### Added / Changed
 - **Python 3.10+ Compatibility & Sandbox Hardening (`src/atropos/sandbox.py`, `.github/workflows/ci.yml`):** Added `sys.version_info >= (3, 12)` fallback (`onerror` for Python 3.10–3.11) in `WorktreeSandbox.cleanup()`, added `-c user.name`/`user.email` to `commit_verified_patch()`, excluded `.env`/`.env.*`/`APIs.txt`/`Repos.txt` from copytree isolation, deleted temporary branches on cleanup, and expanded CI matrix to Python `3.10` + `3.12` across `ubuntu-latest` and `windows-latest`.

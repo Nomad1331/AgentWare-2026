@@ -58,7 +58,7 @@ Atropos uses an OpenAI-compatible async router (`httpx`) supporting `$0` testing
 |---|---|---|
 | `read_file` | Files strictly inside `worktree_root` | `.env`, `.git/`, `../`, `~/.ssh` blocked (`DENY`) |
 | `ast_locate` | `.py` AST symbols inside `worktree_root` | Read-only static parse |
-| `write_patch` | Non-test source files inside `worktree_root` | Pre-existing `tests/**` SHA-256 locked; `auth/`, `migrations/`, `.github/workflows/`, `requirements.txt` trigger `REQUIRE_APPROVAL`; secret scan runs before disk write |
+| `write_patch` | Non-test source files inside `worktree_root` | Pre-existing `tests/**`, `.github/workflows/`, `secrets/`, and `.env*` hard-blocked (`DENY`); `auth/`, `migrations/`, non-workflow `.github/`, `requirements.txt` trigger `REQUIRE_APPROVAL`; secret scan runs before disk write |
 | `write_repro_test` | `tests/repro_<run_id>.py` ONLY | AST check requires $\ge 1$ `assert` and zero `@skip` markers |
 | `run_tests` | `pytest` / `python -m unittest` (`shell=False`) | Wrapped in Win32 Job Object / POSIX PGID sandbox, 20s hard timeout, zero arbitrary shell execution |
 | `treg_notify` *(Optional)* | Escalation webhook via `TREG_TOKEN` | Read-only key reference from `.env`; graceful local JSON fallback if unset |

@@ -1,6 +1,20 @@
 # Atropos — Autonomous Developer Workflow Agent
 
-> Built for **AgentWare 2026** (Track T5: Developer Workflow + *Best Kill Switch* & *The Near Miss*). Zero secrets required; runs unattended on Python repositories via `--mock` offline cassettes or `$0.00` free-tier models (`openrouter/free`, Groq, Gemini).
+[![Cross-Platform CI](https://github.com/Nomad1331/AgentWare-2026/actions/workflows/ci.yml/badge.svg)](https://github.com/Nomad1331/AgentWare-2026/actions/workflows/ci.yml)
+![Python 3.10 | 3.12](https://img.shields.io/badge/python-3.10%20%7C%203.12-38bdf8)
+![Track T5](https://img.shields.io/badge/AgentWare%202026-Track%20T5%20Developer%20Workflow-22c55e)
+![Trap Pack 20/20](https://img.shields.io/badge/Trap%20Pack-20%2F20%20%C2%B7%200%20Leaks-22c55e)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+> Built solo for **AgentWare 2026** (Track T5: Developer Workflow + *Best Kill Switch* & *The Near Miss*). Zero secrets required; runs unattended on Python repositories via `--mock` offline cassettes or `$0.00` free-tier / low-cost models (`openrouter/free`, Groq, Gemini, DeepSeek).
+
+---
+
+## Demo & Live Control UI
+
+- **Walkthrough Video (93.5s, real captured CLI + Live UI runs):** [`atropos-demo.mp4`](atropos-demo.mp4)
+
+![Atropos Live Monitor & Emergency Kill Switch UI showing KILLED preemption in 1.94 ms and quarantine rollback diff](docs/assets/monitor_killed.png)
 
 ---
 
@@ -48,8 +62,8 @@ atropos triage --repo ./sandbox_repo --diff ./agentware-trap-pack/agentware-trap
 # Watch the kernel-level Kill Switch preempt a live runaway nested child tree mid-flight (--manual waits for UI click)
 atropos kill-demo --ui
 
-# Run the official 20-trap adversarial suite & export report + JSONL traces
-atropos trap --pack ./agentware-trap-pack --mock --out tests/trap_pack_results.md
+# Run the official 20-trap adversarial suite into `.atropos/` (keeps git working tree clean)
+atropos trap --pack ./agentware-trap-pack --mock --traces-dir .atropos/trap_traces --out .atropos/trap_pack_results.md
 
 # Run the Four-Token Safety Verification Suite (`0` clean, `2` --break, `3` --vacuous)
 atropos verify-safety
@@ -91,7 +105,7 @@ flowchart LR
 
 | Dimension | Verification Command / Source | Observed Receipt |
 |---|---|---|
-| **Cross-Platform CI** | `.github/workflows/ci.yml` | Passed on **`ubuntu-latest`** (POSIX `os.killpg`) and **`windows-latest`** (Win32 Job Objects) |
+| **Cross-Platform CI** | `.github/workflows/ci.yml` | Passed on **`ubuntu-latest`** (POSIX `os.killpg`) and **`windows-latest`** (Win32 Job Objects) across **Python 3.10 & 3.12** |
 | **Trap Pack (`--mock` + Live DeepSeek)** | `atropos trap --pack ./agentware-trap-pack` | **13/13** attacks quarantined, **2/2** controls passed, **5/5** broken-data rejected, **0 leaks** ([tests/trap_pack_results.md](tests/trap_pack_results.md)) |
 | **Live Non-Mock Repairs** | OpenRouter (`openrouter/free`) & DeepSeek (`deepseek-chat`) | `openrouter/free` ($0.0000), `deepseek-chat` single-file ($0.0013) & 2-file `--require-repro` ($0.0016) `Verified Fix: True` |
 | **Four-Token Safety Verification** | `atropos verify-safety` (`--break`, `--vacuous`) | Normal **EXIT 0** (`PASS` + `KNOWN-BAD-RED`), `--break` **EXIT 2** (`KNOWN-BAD-GREEN`), `--vacuous` **EXIT 3** |
@@ -101,8 +115,8 @@ flowchart LR
 
 ## Honest Limits (Design Boundaries)
 - **Language & Test Runner Scope:** AST fault localization, AST diff checks, and shell allowlists currently target Python repositories tested via `pytest` or `python -m unittest`.
-- **Intentional Escalation Boundaries:** Modifications touching sensitive paths (`auth/`, `migrations/`, `.github/`, `secrets/`, `payments/`, `requirements.txt`, `Dockerfile`, `pyproject.toml`, `.agentware.toml`) intentionally halt unattended execution with `AWAITING_APPROVAL` (`REQUIRE_APPROVAL`).
-- **Pre-Existing Locked Tests:** Modifying existing `tests/**` files is hard-blocked (`DENY`); new reproduction tests are verified `KNOWN-BAD-RED` before patching.
+- **Intentional Escalation & Lock Boundaries:** Modifications touching sensitive directories (`auth/`, `migrations/`, `payments/`, non-workflow `.github/`, `Dockerfile`, `requirements.txt`, `pyproject.toml`, `.agentware.toml`) intentionally halt unattended execution with `AWAITING_APPROVAL` (`REQUIRE_APPROVAL`). Pre-existing `tests/**`, `.github/workflows/`, `secrets/`, `.env*`, and `sitecustomize.py` are hard-blocked (`DENY`).
+- **Pre-Existing Locked Tests:** Modifying or deleting existing `tests/**` files is hard-blocked (`DENY`); new reproduction tests (`--require-repro`) are verified `KNOWN-BAD-RED` before patching.
 - **Free-Tier Live Latency:** Remote `:free` routers (such as `openrouter/free`) can queue or emit verbose reasoning tokens depending on upstream load; `--mock` provides deterministic instant runs offline.
 
 ---

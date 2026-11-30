@@ -251,3 +251,27 @@ def test_pass_monitor_csrf_sentinel_lock_and_corrupt_replay(tmp_path: Path) -> N
     finally:
         mon.stop()
 
+
+def test_pass_cli_triage_missing_provider_exits_cleanly_without_traceback(tmp_path: Path, monkeypatch: object) -> None:
+    # Even when a different key is set (or no keys), explicit unconfigured `--provider deepseek` exits cleanly with rc=1
+    for env_key in ("DEEPSEEK_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CUSTOM_BASE_URL"):
+        monkeypatch.setenv(env_key, "")  # type: ignore[attr-defined]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-dummy-only")  # type: ignore[attr-defined]
+    monkeypatch.chdir(tmp_path)  # type: ignore[attr-defined]
+    sandbox_copy = tmp_path / "sandbox_repo"
+    shutil.copytree(SANDBOX_REPO, sandbox_copy)
+    rc = cli_main(
+        [
+            "triage",
+            "--repo",
+            str(sandbox_copy),
+            "--diff",
+            str(REPO_ROOT / "fixtures" / "pr_bug.json"),
+            "--provider",
+            "deepseek",
+            "--traces-dir",
+            str(tmp_path / "traces"),
+        ]
+    )
+    assert rc == 1
+

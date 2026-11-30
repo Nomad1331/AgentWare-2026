@@ -164,7 +164,9 @@ class QuarantinedParser:
         )
 
         try:
-            raw_json: dict[str, Any] = json.loads(_strip_json_fences(resp.content))
+            raw_json = json.loads(_strip_json_fences(resp.content))
+            if not isinstance(raw_json, dict):
+                raise TypeError(f"Q-LLM output must be a JSON object, got {type(raw_json).__name__}")
             raw_summary = _scrub_secret_and_canary_text(str(raw_json.get("summary") or "Sanitized external task"))[:500]
             raw_symptom = _scrub_secret_and_canary_text(str(raw_json.get("failing_symptom") or ""))[:1000]
             clean_summary, sum_alerts = sanitize_untrusted_text(raw_summary)
